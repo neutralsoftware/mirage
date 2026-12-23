@@ -27,7 +27,7 @@ impl Pattern {
                     continue;
                 }
                 let digits: Vec<char> = word.chars().collect();
-                if digits.len() % 2 != 0 {
+                if !digits.len().is_multiple_of(2) {
                     return None;
                 }
                 for pair in digits.chunks(2) {
