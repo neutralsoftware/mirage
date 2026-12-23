@@ -597,7 +597,11 @@ pub mod tests {
 
     /// A program with one function, for tests of other modules.
     pub fn program() -> Program {
-        let db = std::env::temp_dir().join(format!("mirage-one-{}.sqlite", std::process::id()));
+        // Tests run at the same time and must not share a file.
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("mirage-one-{}-{n}.sqlite", std::process::id());
+        let db = std::env::temp_dir().join(name);
         let worker = WorkerHandle::spawn(Box::new(FakeEngine::default()));
         let program = worker.load("fake.exe".into(), Some(db.clone()), None);
         let _ = std::fs::remove_file(db);
