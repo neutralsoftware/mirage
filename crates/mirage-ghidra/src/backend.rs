@@ -251,7 +251,6 @@ impl Backend {
         if previous.locals != facts.locals {
             self.set_debug_locals(address, symbol, &facts.locals)?;
         }
-        // The function keeps its own copy of the name for its heading.
         self.declared.insert(address, facts.clone());
         Ok(())
     }
@@ -695,6 +694,7 @@ impl Backend {
             offsets.insert(local.name.clone(), local.offset);
         }
         let reader = Reader {
+            name: facts.name.clone(),
             places,
             around,
             original: original.names,
@@ -1012,6 +1012,8 @@ struct Reader<'a> {
     original: HashMap<String, String>,
     /// Stack offsets of variables known from debug information.
     offsets: HashMap<String, i64>,
+    /// What the function is called now.
+    name: String,
     /// Line and name of each local declaration.
     declared: Vec<(usize, String)>,
     /// Lines holding the prototype.
@@ -1028,6 +1030,13 @@ impl Reader<'_> {
         self.visit(root, None, false, &mut out);
         for line in &mut out.lines {
             tidy(&mut line.tokens);
+        }
+        // The decompiler keeps the name the function had when it was first shown.
+        let heading = out.lines[self.proto.clone()]
+            .iter_mut()
+            .flat_map(|line| &mut line.tokens);
+        for token in heading.filter(|t| t.kind == TokenKind::Function).take(1) {
+            token.text.clone_from(&self.name);
         }
         let proto: Vec<String> = out.lines[self.proto.clone()]
             .iter()
@@ -1063,11 +1072,41 @@ impl Reader<'_> {
             .iter()
             .map(|(line, name)| (*line, name))
             .collect();
+        // `push rax` only aligns the stack, yet it reads like a variable that is never used.
+        let alignment = out.lines.iter().enumerate().find_map(|(n, line)| {
+            let is_variable = |t: &&CodeToken| matches!(t.kind, TokenKind::Variable);
+            let names: Vec<&str> = line
+                .tokens
+                .iter()
+                .filter(is_variable)
+                .map(|t| t.text.as_str())
+                .collect();
+            let [slot, register] = names[..] else {
+                return None;
+            };
+            let uses = |name: &str| {
+                let body = out
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, _)| !declarations.contains_key(n));
+                body.flat_map(|(_, line)| &line.tokens)
+                    .filter(|t| t.text == name)
+                    .count()
+            };
+            let is_dead = slot.contains("Stack_")
+                && matches!(register, "in_EAX" | "in_RAX" | "in_ECX" | "in_RCX")
+                && line.text().trim_start().starts_with(&format!("{slot} = "))
+                && !line.text().contains('*')
+                && uses(slot) == 1
+                && uses(register) == 1;
+            is_dead.then_some(n)
+        });
         let used: std::collections::HashSet<String> = out
             .lines
             .iter()
             .enumerate()
-            .filter(|(n, _)| !declarations.contains_key(n))
+            .filter(|(n, _)| !declarations.contains_key(n) && Some(*n) != alignment)
             .flat_map(|(_, line)| &line.tokens)
             .filter(|token| matches!(token.kind, TokenKind::Variable | TokenKind::Param))
             .map(|token| token.text.clone())
@@ -1075,7 +1114,8 @@ impl Reader<'_> {
         let mut n = 0;
         let mut kept = 0;
         out.lines.retain(|_| {
-            let keep = declarations.get(&n).is_none_or(|name| used.contains(*name));
+            let keep = Some(n) != alignment
+                && declarations.get(&n).is_none_or(|name| used.contains(*name));
             kept += usize::from(keep && declarations.contains_key(&n));
             n += 1;
             keep

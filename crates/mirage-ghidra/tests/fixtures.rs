@@ -251,3 +251,20 @@ fn edits_show_up_in_the_code() {
         before.text()
     );
 }
+
+#[test]
+fn renames_functions_from_debug_info() {
+    let engine = load("shop.elf");
+    let main = function(&engine, "main").address;
+    engine.decompile_function(main).unwrap();
+    let mut edits = ProjectAnnotations::default();
+    edits.renames.insert(main, "run_shop".into());
+    engine.apply_annotations(&edits).unwrap();
+    let text = engine.decompile(main).unwrap();
+    assert_contains(&text, &["int run_shop(int argc, char **argv)"]);
+    engine
+        .apply_annotations(&ProjectAnnotations::default())
+        .unwrap();
+    let text = engine.decompile(main).unwrap();
+    assert_contains(&text, &["int main(int argc, char **argv)"]);
+}

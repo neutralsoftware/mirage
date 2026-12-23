@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::flow::EdgeKind;
-use crate::types::{Address, CallGraph};
+use crate::types::Address;
 
 /// What a character of the drawing belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -615,47 +615,54 @@ pub struct Branch {
     pub repeated: bool,
 }
 
-/// Functions called by `root` and by those, up to `depth` levels and `limit` lines.
-pub fn call_tree(graph: &CallGraph, root: Address, depth: usize, limit: usize) -> Vec<Branch> {
-    fn walk(
-        graph: &CallGraph,
-        at: Address,
-        prefix: &str,
-        depth: usize,
-        limit: usize,
-        out: &mut Vec<Branch>,
-    ) {
-        let callees = graph.callees_of(at);
-        for (n, &callee) in callees.iter().enumerate() {
-            if out.len() >= limit {
-                return;
-            }
-            let is_last = n + 1 == callees.len();
-            let repeated = out.iter().any(|b| b.address == callee);
-            out.push(Branch {
-                prefix: format!("{prefix}{}", if is_last { "└─ " } else { "├─ " }),
-                address: callee,
-                repeated,
-            });
-            if depth > 1 && !repeated {
-                let prefix = format!("{prefix}{}", if is_last { "   " } else { "│  " });
-                walk(graph, callee, &prefix, depth - 1, limit, out);
-            }
-        }
-    }
+/// Functions `next` leads to from `root` and from those, up to `depth` levels and `limit` lines.
+pub fn call_tree(
+    next: &dyn Fn(Address) -> Vec<Address>,
+    root: Address,
+    depth: usize,
+    limit: usize,
+) -> Vec<Branch> {
     let mut out = vec![Branch {
         prefix: String::new(),
         address: root,
         repeated: false,
     }];
-    walk(graph, root, "", depth, limit, &mut out);
+    let mut seen = std::collections::HashSet::from([root]);
+    walk(next, root, "", (depth, limit), &mut seen, &mut out);
     out
+}
+
+fn walk(
+    next: &dyn Fn(Address) -> Vec<Address>,
+    at: Address,
+    prefix: &str,
+    (depth, limit): (usize, usize),
+    seen: &mut std::collections::HashSet<Address>,
+    out: &mut Vec<Branch>,
+) {
+    let children = next(at);
+    for (n, &child) in children.iter().enumerate() {
+        if out.len() >= limit {
+            return;
+        }
+        let is_last = n + 1 == children.len();
+        let repeated = !seen.insert(child);
+        out.push(Branch {
+            prefix: format!("{prefix}{}", if is_last { "└─ " } else { "├─ " }),
+            address: child,
+            repeated,
+        });
+        if depth > 1 && !repeated {
+            let prefix = format!("{prefix}{}", if is_last { "   " } else { "│  " });
+            walk(next, child, &prefix, (depth - 1, limit), seen, out);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::CallEdge;
+    use crate::types::{CallEdge, CallGraph};
 
     fn boxes(names: &[&str]) -> Vec<Vec<String>> {
         names.iter().map(|name| vec![name.to_string()]).collect()
@@ -745,7 +752,7 @@ mod tests {
             edge(3, 1),
             edge(3, 4),
         ]);
-        let lines: Vec<String> = call_tree(&graph, 1, 5, 100)
+        let lines: Vec<String> = call_tree(&|at| graph.callees_of(at), 1, 5, 100)
             .iter()
             .map(|b| {
                 format!(
@@ -767,6 +774,6 @@ mod tests {
                 "└─ 3 ↑"
             ]
         );
-        assert_eq!(call_tree(&graph, 1, 5, 3).len(), 3);
+        assert_eq!(call_tree(&|at| graph.callees_of(at), 1, 5, 3).len(), 3);
     }
 }

@@ -242,7 +242,10 @@ impl Image {
                         | SectionKind::ReadOnlyString
                 );
             // Sections that are not loaded, such as debug information, have no address.
-            if address != 0 && size > 0 {
+            if address == 0 || size == 0 {
+                continue;
+            }
+            {
                 if is_executable {
                     self.code.push(address..address.saturating_add(size));
                 }

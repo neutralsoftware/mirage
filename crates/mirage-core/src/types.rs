@@ -161,10 +161,10 @@ impl CallGraph {
     }
 
     pub fn callees_of(&self, caller: Address) -> Vec<Address> {
-        let mut callees: Vec<Address> = self
-            .edges
+        let start = self.edges.partition_point(|edge| edge.caller < caller);
+        let mut callees: Vec<Address> = self.edges[start..]
             .iter()
-            .filter(|edge| edge.caller == caller)
+            .take_while(|edge| edge.caller == caller)
             .map(|edge| edge.callee)
             .collect();
         callees.sort_unstable();
