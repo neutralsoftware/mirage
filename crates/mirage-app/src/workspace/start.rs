@@ -78,7 +78,6 @@ impl Workspace {
         let recents = self.matching_recents();
         let rows = ((height - 470.) / 58.).floor().clamp(2., VISIBLE as f32) as usize;
         let skip = (self.start.index + 1).saturating_sub(rows);
-        let has_sample = crate::paths::bundled_sample().is_some();
         let nothing = recents.is_empty();
         let mut shown = Vec::new();
         for (n, recent) in recents.iter().enumerate().skip(skip).take(rows) {
@@ -93,13 +92,11 @@ impl Workspace {
             ("settings", "Settings", Command::Settings),
         ];
         let mut link_row = Vec::new();
-        if has_sample {
-            let open = |this: &mut Self, cx: &mut Context<Self>| this.open_sample(cx);
-            link_row.push(
-                self.start_link("sample", "Try the sample", String::new(), cx, open)
-                    .into_any_element(),
-            );
-        }
+        let open = |this: &mut Self, cx: &mut Context<Self>| this.open_sample(cx);
+        link_row.push(
+            self.start_link("sample", "Try the sample", String::new(), cx, open)
+                .into_any_element(),
+        );
         for (id, label, command) in links {
             let run = move |this: &mut Self, cx: &mut Context<Self>| this.run(command, cx);
             link_row.push(

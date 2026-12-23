@@ -213,3 +213,20 @@ fn proposals_wait_until_they_are_accepted(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn the_sample_opens_and_becomes_a_project(cx: &mut TestAppContext) {
+    let (view, _, mut window) = open(cx, "sample");
+    view.update(&mut window, |this, cx| {
+        this.close_program();
+        cx.notify();
+    });
+    window.run_until_parked();
+    view.update(&mut window, |this, cx| this.open_sample(cx));
+    window.run_until_parked();
+    view.read_with(&window, |this, _| {
+        let path = &this.project.as_ref().unwrap().program.info.path;
+        assert!(std::path::Path::new(path).ends_with("Examples/shop.elf"));
+        assert!(this.recents.items[0].path.ends_with("Examples/shop.elf"));
+    });
+}

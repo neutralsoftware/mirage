@@ -208,6 +208,9 @@ pub struct Workspace {
     exporting: Option<(usize, usize)>,
 }
 
+/// A small program with debug information, built from `shop.c`.
+const SAMPLE: &[u8] = include_bytes!("../../mirage-ghidra/tests/fixtures/shop.elf");
+
 impl Workspace {
     pub fn new(
         worker: WorkerHandle,
@@ -497,14 +500,13 @@ impl Workspace {
         self.background(
             cx,
             |_| {
-                let source = crate::paths::bundled_sample().ok_or("The sample is not installed")?;
-                let dir = crate::paths::data_dir().join("Examples");
-                let copy = dir.join("series");
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                if !copy.exists() {
-                    std::fs::copy(source, &copy).map_err(|e| e.to_string())?;
+                let folder = crate::paths::data_dir().join("Examples");
+                let sample = folder.join("shop.elf");
+                std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                if !sample.exists() {
+                    std::fs::write(&sample, SAMPLE).map_err(|e| e.to_string())?;
                 }
-                Ok::<_, String>(copy)
+                Ok::<_, String>(sample)
             },
             |this, result, cx| match result {
                 Ok(path) => this.open_program(path, cx),

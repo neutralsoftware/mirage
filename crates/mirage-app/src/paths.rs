@@ -39,19 +39,6 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
-/// The sample binary shipped next to the executable, or in the bundle's resources on macOS.
-pub fn bundled_sample() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    [
-        dir.join("../Resources/series.bin"),
-        dir.join("series.bin"),
-        dir.join("../share/mirage/series.bin"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-}
-
 /// A path as people type or paste it: `~/a.out`, or in quotes.
 pub fn expand(text: &str) -> PathBuf {
     let text = text.trim().trim_matches(['"', '\'']);
