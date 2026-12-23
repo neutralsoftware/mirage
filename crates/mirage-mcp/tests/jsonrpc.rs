@@ -203,6 +203,8 @@ fn initialize_ping_and_list_tools() {
         "propose_rename",
         "propose_comment",
         "propose_type",
+        "find_bytes",
+        "propose_patch",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -312,6 +314,27 @@ fn staged_write_tools_never_silently_mutate_state() {
         json!({ "addr": "0x140001200", "slot": "param_2", "type_str": "va_list", "confidence": 0.91 }),
     );
     assert_eq!(t["status"], "Proposed");
+
+    let p = call_tool(
+        &server,
+        4,
+        "propose_patch",
+        json!({ "addr": "0x140001200", "bytes": "90 0x90", "rationale": "skips the check" }),
+    );
+    assert_eq!(p["status"], "Proposed");
+    assert_eq!(p["new_value"], "90 90");
+    let refused = call_rpc(
+        &server,
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "propose_patch", "arguments": {"addr": "0x140001200", "bytes": "9? 90"}}}),
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("hexadecimal")
+    );
+    let patch_id = p["edit_id"].as_i64().unwrap();
+    db.lock().unwrap().reject_edit(patch_id).unwrap();
 
     // Accepted annotations MUST remain empty until user review.
     {

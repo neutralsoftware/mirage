@@ -134,6 +134,19 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "find_bytes",
+            "description": "Find bytes or text anywhere in the program. Returns addresses with the function or section around them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string", "minLength": 1, "description": "Hexadecimal bytes with ?? for unknown ones such as 48 8b ?? 05, or text in quotes." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 }
+                },
+                "required": ["pattern"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "get_xrefs",
             "description": "List what refers to an address (code, data or string) and what the function there refers to.",
             "inputSchema": {
@@ -239,6 +252,21 @@ pub fn tool_definitions() -> Vec<Value> {
                     "rationale": { "type": "string" }
                 },
                 "required": ["addr", "slot", "name"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "propose_patch",
+            "description": "Propose other bytes at an address, for example to change a branch. The file itself never changes: a person reviews the patch in Mirage and may save a patched copy. Instructions must keep their size, so fill what is left with the processor's no-operation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "addr": { "description": "Address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
+                    "bytes": { "type": "string", "minLength": 1, "description": "Hexadecimal bytes such as 90 90, or text in quotes." },
+                    "rationale": { "type": "string" },
+                    "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+                },
+                "required": ["addr", "bytes"],
                 "additionalProperties": false
             }
         }),

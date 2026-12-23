@@ -3,8 +3,8 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 
 use mirage_core::{
-    AnalysisEngine, EditKind, EditSource, FlowGraph, NewEdit, ProjectAnnotations, ProjectDb,
-    RecoveredType, TextGraph, Xref, analyze_function_heuristics, call_tree,
+    AnalysisEngine, EditKind, EditSource, FlowGraph, NewEdit, Pattern, ProjectAnnotations,
+    ProjectDb, RecoveredType, TextGraph, Xref, analyze_function_heuristics, call_tree, hex,
 };
 use serde_json::{Value, json};
 
@@ -141,6 +141,7 @@ impl McpServer {
             "get_type_heuristics" => self.tool_get_type_heuristics(&args),
             "get_binary_info" => self.tool_binary_info(),
             "read_bytes" => self.tool_read_bytes(&args),
+            "find_bytes" => self.tool_find_bytes(&args),
             "get_xrefs" => self.tool_xrefs(&args),
             "list_strings" => self.tool_strings(&args),
             "list_imports" => self.tool_imports(&args),
@@ -149,6 +150,7 @@ impl McpServer {
             "get_call_tree" => self.tool_call_tree(&args),
             "propose_signature" => self.tool_propose_signature(&args),
             "propose_variable_name" => self.tool_propose_variable_name(&args),
+            "propose_patch" => self.tool_propose_patch(&args),
             "propose_declaration" => self.tool_propose_declaration(&args),
             "propose_rename" => self.tool_propose_rename(&args),
             "propose_comment" => self.tool_propose_comment(&args),
@@ -230,6 +232,34 @@ impl McpServer {
             })
             .collect();
         Ok(json!({ "address": addr, "count": bytes.len(), "rows": rows }))
+    }
+
+    fn tool_find_bytes(&self, args: &Value) -> ToolResult {
+        let text = required_non_empty_str(args, "pattern")?;
+        let pattern = Pattern::parse(&text).ok_or((INVALID_PARAMS, NOT_BYTES.to_string()))?;
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100);
+        let limit = limit.clamp(1, 1000) as usize;
+        let found = self.engine.find_bytes(&pattern, limit).map_err(internal)?;
+        let functions = self.engine.functions().map_err(internal)?;
+        let sections = self.engine.binary_info().map(|info| info.sections.clone());
+        let sections = sections.unwrap_or_default();
+        let rows = found.iter().map(|&address| {
+            let section = sections
+                .iter()
+                .find(|s| (s.address..s.address + s.size).contains(&address));
+            let function = section.filter(|s| s.is_executable).and_then(|_| {
+                let before = functions.iter().filter(|f| f.address <= address);
+                before.max_by_key(|f| f.address)
+            });
+            json!({
+                "address": address,
+                "address_hex": format!("{address:#x}"),
+                "function": function.map(|f| f.name.as_str()),
+                "section": section.map(|s| s.name.as_str()),
+            })
+        });
+        let rows: Vec<Value> = rows.collect();
+        Ok(json!({ "count": rows.len(), "is_complete": rows.len() < limit, "found": rows }))
     }
 
     fn require_binary_hash(&self) -> Result<String, (i64, String)> {
@@ -692,6 +722,10 @@ impl McpServer {
             EditKind::TypeHeader => {
                 wanted.headers.insert(slot.clone(), value.clone());
             }
+            EditKind::Patch => {
+                let bytes = Pattern::parse(&value).and_then(|pattern| pattern.exact());
+                wanted.patches.extend(bytes.map(|bytes| (addr, bytes)));
+            }
             _ => {}
         }
         if wanted != annotations {
@@ -773,6 +807,14 @@ impl McpServer {
         self.propose(args, addr, EditKind::LocalRename, slot, name)
     }
 
+    fn tool_propose_patch(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let text = required_non_empty_str(args, "bytes")?;
+        let bytes = Pattern::parse(&text).and_then(|pattern| pattern.exact());
+        let bytes = bytes.ok_or((INVALID_PARAMS, NOT_BYTES.to_string()))?;
+        self.propose(args, addr, EditKind::Patch, String::new(), hex(&bytes))
+    }
+
     fn tool_propose_declaration(&self, args: &Value) -> ToolResult {
         let code = required_non_empty_str(args, "code")?;
         let title = code
@@ -784,6 +826,8 @@ impl McpServer {
         self.propose(args, 0, EditKind::TypeHeader, title, code)
     }
 }
+
+const NOT_BYTES: &str = "write hexadecimal bytes such as 48 8b 05, or text in quotes";
 
 type ToolResult = Result<Value, (i64, String)>;
 
