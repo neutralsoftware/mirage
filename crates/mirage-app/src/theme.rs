@@ -69,6 +69,7 @@ palette! {
     bg_titlebar:    0x18171B, 0xFBFAF8;
     bg_sidebar:     0x18171B, 0xF6F4F8;
     bg_panel:       0x151417, 0xFBFAFC;
+    bg_field:       0x1D1B21, 0xFFFFFF;
     bg_elevated:    0x232128, 0xE5E1EA;
     bg_hover:       0x2A2830, 0xE2DEE8;
     bg_active_pill: 0x37343F, 0xD6D1DF;
@@ -83,7 +84,10 @@ palette! {
     // The accent is ink, not a hue: near-white on dark, near-black on light.
     accent:         0xF4F1F8, 0x1B1A1E;
     accent_ink:     0x151417, 0xFBFAFC;
-    accent_soft:    0x2E2B35, 0xDFDAE7;
+    selection:      0x4A4457, 0xCDC5DA;
+    row_selected:   0x25222B, 0xE9E4EF;
+    row_related:    0x1E1C22, 0xF1EDF5;
+    token_match:    0x3B3646, 0xDCD4E6;
 
     addr_color:     0x8C8796, 0x7A7584;
     bytes_color:    0x625E6B, 0xA39EAD;
@@ -101,17 +105,16 @@ palette! {
     c_global:       0x9CC9BC, 0x23705F;
     c_comment:      0x75717F, 0x8E8998;
 
-    diff_add_bg:    0x1B241C, 0xDDEBD9;
-    diff_add_fg:    0xA8C898, 0x35652A;
-    diff_del_bg:    0x2A1C1C, 0xF4DEDA;
+    edge_taken:     0x93BE86, 0x3F7332;
+    edge_not_taken: 0xD98873, 0xA8432B;
+
     diff_del_fg:    0xE79A86, 0x9A3A26;
-    warn_bg:        0x28231A, 0xF0E6D2;
     warn_fg:        0xDCBE8A, 0x7D540F;
 }
 
 pub fn palette_backdrop() -> Rgba {
     Rgba {
-        a: if is_light() { 0.28 } else { 0.62 },
+        a: if is_light() { 0.22 } else { 0.5 },
         ..hex_rgb(if is_light() { 0x2B2833 } else { 0x08080A })
     }
 }

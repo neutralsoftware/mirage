@@ -8,12 +8,16 @@
 
 mod art;
 mod assistant;
+mod command;
 mod fuzzy;
+mod input;
+mod listing;
 mod paths;
-mod syntax;
+mod project;
+mod recents;
 mod theme;
-mod views;
 mod worker;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -23,8 +27,8 @@ use gpui::{
 };
 use mirage_core::AnalysisEngine;
 
-use crate::views::MirageWorkspace;
 use crate::worker::WorkerHandle;
+use crate::workspace::Workspace;
 
 actions!(mirage, [Quit]);
 
@@ -65,15 +69,9 @@ fn application_run(
             eprintln!("could not load the bundled fonts: {err:#}");
         }
         cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
-        let worker_for_quit = worker.clone();
-        cx.on_action(move |_: &Quit, cx| {
-            worker_for_quit.shutdown();
-            cx.quit();
-        });
-        let worker_for_close = worker.clone();
-        cx.on_window_closed(move |cx| {
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
-                worker_for_close.shutdown();
                 cx.quit();
             }
         })
@@ -97,14 +95,12 @@ fn application_run(
                 ..Default::default()
             },
             move |window, cx| {
-                cx.new(|cx| {
-                    MirageWorkspace::new(worker_for_view, bin_for_view, db_for_view, window, cx)
-                })
+                cx.new(|cx| Workspace::new(worker_for_view, bin_for_view, db_for_view, window, cx))
             },
         )
         .expect("failed to open Mirage window");
 
-        // Scripted runs (see `views::workspace::script`) must not take focus from the user.
+        // Scripted runs (see `workspace::script`) must not take focus from the user.
         if !cfg!(debug_assertions) || std::env::var_os("MIRAGE_SCRIPT").is_none() {
             cx.activate(true);
         }

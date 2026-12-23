@@ -1,563 +1,372 @@
+//! The thread that owns the engine and the project database.
+//!
+//! `WorkerHandle` methods block until the worker answers, so they belong on the background
+//! executor and never on the UI thread.
+
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use mirage_core::{
-    AnalysisEngine, BinaryInfo, CallGraph, EditEntry, EditKind, EditSource, FunctionInfo,
-    HeuristicReport, Instruction, NewEdit, ProjectAnnotations, ProjectDb,
-    analyze_function_heuristics,
+    Address, AnalysisEngine, BinaryInfo, CallGraph, DataModel, DataSymbol, Decompilation,
+    EditEntry, EditKind, EditSource, ExportInfo, FlowGraph, FunctionInfo, HeuristicReport,
+    ImportInfo, Instruction, NewEdit, ProjectAnnotations, ProjectDb, SourceLocation, StringInfo,
+    TypeLibrary, XrefTable, analyze_function_heuristics,
 };
 
+/// Everything known about a program that does not depend on the selected function.
 #[derive(Clone, Debug)]
-pub struct LoadedProjectSnapshot {
+pub struct Program {
     pub info: BinaryInfo,
     pub db_path: PathBuf,
-    pub functions: Vec<FunctionInfo>,
-    pub call_graph: CallGraph,
-    pub annotations: ProjectAnnotations,
-    pub pending_proposals: Vec<EditEntry>,
-    pub edit_log_count: usize,
+    pub functions: Arc<Vec<FunctionInfo>>,
+    pub call_graph: Arc<CallGraph>,
+    pub xrefs: Arc<XrefTable>,
+    pub strings: Arc<Vec<StringInfo>>,
+    pub imports: Arc<Vec<ImportInfo>>,
+    pub exports: Arc<Vec<ExportInfo>>,
+    pub data: Arc<Vec<DataSymbol>>,
+    pub types: Arc<TypeLibrary>,
+    pub data_model: DataModel,
+    pub edits: Edits,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Edits {
+    pub annotations: ProjectAnnotations,
+    pub proposals: Vec<EditEntry>,
+    pub log_len: usize,
+}
+
+/// One analyzed function.
 #[derive(Clone, Debug)]
-pub struct FunctionAnalysisSnapshot {
-    pub addr: u64,
+pub struct Function {
+    pub address: Address,
     pub instructions: Vec<Instruction>,
-    pub raw_c: String,
+    pub code: Decompilation,
+    pub flow: FlowGraph,
     pub heuristics: HeuristicReport,
-    pub unbounded: bool,
+    pub source: Option<SourceLocation>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct DbStateSnapshot {
-    pub annotations: ProjectAnnotations,
-    pub pending_proposals: Vec<EditEntry>,
-    pub edit_log_count: usize,
-}
-
+/// The state after an edit.
 #[derive(Clone, Debug)]
-pub struct ProposalMutationSnapshot {
-    pub db_state: DbStateSnapshot,
-    pub functions: Vec<FunctionInfo>,
-    pub refreshed_analysis: Option<FunctionAnalysisSnapshot>,
-    pub status_message: String,
+pub struct Change {
+    pub edits: Edits,
+    pub types: Arc<TypeLibrary>,
+    /// Edit that was applied or reverted, if there was one.
+    pub entry: Option<EditEntry>,
+    /// Accepted edits the engine could not use.
+    pub problems: Vec<String>,
 }
 
-enum WorkerRequest {
-    LoadBinary {
-        path: PathBuf,
-        db_path: Option<PathBuf>,
-        reply: Sender<Result<LoadedProjectSnapshot, String>>,
-    },
-    InspectFunction {
-        addr: u64,
-        disasm_limit: usize,
-        unbounded: bool,
-        reply: Sender<Result<FunctionAnalysisSnapshot, String>>,
-    },
-    ReDecompile {
-        addr: u64,
-        reply: Sender<Result<FunctionAnalysisSnapshot, String>>,
-    },
-    AcceptProposal {
-        edit_id: i64,
-        active_addr: Option<u64>,
-        reply: Sender<Result<ProposalMutationSnapshot, String>>,
-    },
-    RejectProposal {
-        edit_id: i64,
-        reply: Sender<Result<DbStateSnapshot, String>>,
-    },
-    Undo {
-        active_addr: Option<u64>,
-        reply: Sender<Result<ProposalMutationSnapshot, String>>,
-    },
-    Redo {
-        active_addr: Option<u64>,
-        reply: Sender<Result<ProposalMutationSnapshot, String>>,
-    },
-    HumanEdit {
-        addr: u64,
-        kind: EditKind,
-        new_name: String,
-        reply: Sender<Result<ProposalMutationSnapshot, String>>,
-    },
-    RefreshDb {
-        reply: Sender<Result<DbStateSnapshot, String>>,
-    },
-    Shutdown,
-}
+type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
-/// Cloneable handle to the off-UI-thread analysis & SQLite worker.
-///
-/// Methods block the caller thread awaiting the worker response and MUST be invoked
-/// on GPUI's `background_executor()`, never directly on the UI event loop.
 #[derive(Clone)]
 pub struct WorkerHandle {
-    tx: Sender<WorkerRequest>,
+    jobs: Sender<Job>,
 }
 
 impl WorkerHandle {
     pub fn spawn(engine: Box<dyn AnalysisEngine>) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (jobs, queue) = mpsc::channel::<Job>();
         thread::Builder::new()
-            .name("mirage-worker".to_string())
-            .spawn(move || run_worker(engine, rx))
-            .expect("failed to spawn mirage-worker thread");
-        Self { tx }
-    }
-
-    pub fn load_binary(
-        &self,
-        path: PathBuf,
-        db_path: Option<PathBuf>,
-    ) -> Result<LoadedProjectSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::LoadBinary {
-                path,
-                db_path,
-                reply,
+            .name("mirage-worker".into())
+            // The decompiler recurses deeply on large functions.
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut worker = Worker {
+                    engine,
+                    db: None,
+                    problems: Vec::new(),
+                };
+                while let Ok(job) = queue.recv() {
+                    job(&mut worker);
+                }
             })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
+            .expect("failed to start the analysis thread");
+        Self { jobs }
     }
 
-    pub fn inspect_function(
+    fn run<R: Send + 'static>(
         &self,
-        addr: u64,
-        disasm_limit: usize,
-        unbounded: bool,
-    ) -> Result<FunctionAnalysisSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::InspectFunction {
-                addr,
-                disasm_limit,
-                unbounded,
-                reply,
-            })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
+        job: impl FnOnce(&mut Worker) -> Result<R, String> + Send + 'static,
+    ) -> Result<R, String> {
+        let (reply, answer) = mpsc::channel();
+        let job: Job = Box::new(move |worker| {
+            let _ = reply.send(job(worker));
+        });
+        self.jobs
+            .send(job)
+            .map_err(|_| "The analysis thread has stopped")?;
+        answer
+            .recv()
+            .map_err(|_| "The analysis stopped unexpectedly")?
     }
 
-    pub fn re_decompile(&self, addr: u64) -> Result<FunctionAnalysisSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::ReDecompile { addr, reply })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
+    pub fn load(&self, path: PathBuf, db_path: Option<PathBuf>) -> Result<Program, String> {
+        self.run(move |worker| worker.load(&path, db_path))
     }
 
-    pub fn accept_proposal(
+    /// Reads debug information from another file and starts the analysis over with it.
+    pub fn load_debug_info(&self, path: PathBuf) -> Result<(String, Program), String> {
+        self.run(move |worker| {
+            let summary = worker.engine.load_debug_info(&path).map_err(text)?;
+            worker.sync()?;
+            Ok((summary, worker.program()?))
+        })
+    }
+
+    pub fn function(&self, address: Address) -> Result<Function, String> {
+        self.run(move |worker| worker.function(address))
+    }
+
+    pub fn decompile(&self, address: Address) -> Result<String, String> {
+        self.run(move |worker| {
+            worker
+                .engine
+                .decompile_function(address)
+                .map(|code| code.text())
+                .map_err(text)
+        })
+    }
+
+    pub fn read_bytes(&self, address: Address, len: usize) -> Result<Vec<u8>, String> {
+        self.run(move |worker| worker.engine.read_bytes(address, len).map_err(text))
+    }
+
+    /// Saves an edit made by the user. An empty value removes what was there.
+    pub fn edit(
         &self,
-        edit_id: i64,
-        active_addr: Option<u64>,
-    ) -> Result<ProposalMutationSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::AcceptProposal {
-                edit_id,
-                active_addr,
-                reply,
-            })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
-    }
-
-    pub fn reject_proposal(&self, edit_id: i64) -> Result<DbStateSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::RejectProposal { edit_id, reply })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
-    }
-
-    pub fn undo(&self, active_addr: Option<u64>) -> Result<ProposalMutationSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::Undo { active_addr, reply })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
-    }
-
-    pub fn redo(&self, active_addr: Option<u64>) -> Result<ProposalMutationSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::Redo { active_addr, reply })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
-    }
-
-    pub fn human_edit(
-        &self,
-        addr: u64,
+        address: Address,
         kind: EditKind,
-        new_name: String,
-    ) -> Result<ProposalMutationSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::HumanEdit {
-                addr,
-                kind,
-                new_name,
-                reply,
-            })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
+        slot: String,
+        value: String,
+    ) -> Result<Change, String> {
+        self.run(move |worker| {
+            let hash = worker.hash()?;
+            let entry = worker
+                .db()?
+                .apply_human_edit(NewEdit {
+                    binary_hash: hash.clone(),
+                    address,
+                    kind,
+                    slot,
+                    source: EditSource::Human,
+                    new_value: value,
+                    rationale: None,
+                    confidence: None,
+                })
+                .map_err(text)?;
+            let before = worker.problems.clone();
+            let problems = worker.sync()?;
+            if let Some(problem) = problems.iter().find(|p| !before.contains(p)) {
+                let problem = problem.clone();
+                worker.db()?.undo(&hash).map_err(text)?;
+                worker.sync()?;
+                return Err(problem);
+            }
+            worker.change(Some(entry))
+        })
     }
 
-    pub fn refresh_db(&self) -> Result<DbStateSnapshot, String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerRequest::RefreshDb { reply })
-            .map_err(|_| "worker thread stopped".to_string())?;
-        rx.recv().map_err(|_| "worker dropped reply".to_string())?
+    pub fn accept(&self, id: i64) -> Result<Change, String> {
+        self.run(move |worker| {
+            let entry = worker.db()?.accept_edit(id).map_err(text)?;
+            worker.sync()?;
+            worker.change(Some(entry))
+        })
     }
 
-    pub fn shutdown(&self) {
-        let _ = self.tx.send(WorkerRequest::Shutdown);
+    pub fn reject(&self, id: i64) -> Result<Change, String> {
+        self.run(move |worker| {
+            let entry = worker.db()?.reject_edit(id).map_err(text)?;
+            worker.change(Some(entry))
+        })
+    }
+
+    pub fn undo(&self) -> Result<Change, String> {
+        self.run(|worker| {
+            let hash = worker.hash()?;
+            let entry = worker.db()?.undo(&hash).map_err(text)?;
+            worker.sync()?;
+            worker.change(entry)
+        })
+    }
+
+    pub fn redo(&self) -> Result<Change, String> {
+        self.run(|worker| {
+            let hash = worker.hash()?;
+            let entry = worker.db()?.redo(&hash).map_err(text)?;
+            worker.sync()?;
+            worker.change(entry)
+        })
+    }
+
+    /// Picks up what other programs, such as `mirage-mcp`, wrote to the database.
+    pub fn edits(&self) -> Result<Edits, String> {
+        self.run(|worker| worker.edits())
     }
 }
 
-struct WorkerState {
+struct Project {
+    db: ProjectDb,
+    db_path: PathBuf,
+    hash: String,
+}
+
+struct Worker {
     engine: Box<dyn AnalysisEngine>,
-    db: Option<ProjectDb>,
-    db_path: Option<PathBuf>,
-    binary_hash: Option<String>,
-    last_disasm_limit: usize,
-    last_unbounded: bool,
+    db: Option<Project>,
+    /// Edits the engine reported as unusable last time.
+    problems: Vec<String>,
 }
 
-impl WorkerState {
-    fn read_db_state(&self) -> Result<DbStateSnapshot, String> {
-        let db = self
-            .db
-            .as_ref()
-            .ok_or_else(|| "no project database open".to_string())?;
-        let hash = self
-            .binary_hash
-            .as_deref()
-            .ok_or_else(|| "no binary loaded".to_string())?;
-        let annotations = db.annotations(hash).map_err(|e| e.to_string())?;
-        let pending_proposals = db.pending_proposals(hash).map_err(|e| e.to_string())?;
-        let edit_log_count = db.edit_log(hash).map_err(|e| e.to_string())?.len();
-        Ok(DbStateSnapshot {
-            annotations,
-            pending_proposals,
-            edit_log_count,
-        })
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+impl Worker {
+    fn project(&self) -> Result<&Project, String> {
+        self.db.as_ref().ok_or_else(|| "No program is open".into())
     }
 
-    fn inspect(
-        &self,
-        addr: u64,
-        disasm_limit: usize,
-        unbounded: bool,
-    ) -> Result<FunctionAnalysisSnapshot, String> {
+    fn db(&mut self) -> Result<&mut ProjectDb, String> {
+        self.db
+            .as_mut()
+            .map(|p| &mut p.db)
+            .ok_or_else(|| "No program is open".into())
+    }
+
+    fn hash(&self) -> Result<String, String> {
+        self.project().map(|p| p.hash.clone())
+    }
+
+    fn load(&mut self, path: &Path, explicit: Option<PathBuf>) -> Result<Program, String> {
+        self.engine.load_binary(path).map_err(text)?;
         let info = self
             .engine
             .binary_info()
-            .ok_or_else(|| "no binary loaded".to_string())?;
-        let instructions = if unbounded {
-            self.engine.disassemble_unbounded(addr, disasm_limit)
-        } else {
-            self.engine.disassemble(addr, disasm_limit)
-        }
-        .map_err(|e| e.to_string())?;
-        let raw_c = self
+            .ok_or("The file could not be read")?;
+        let hash = info.binary_hash.clone();
+        let (db, db_path) = open_db(path, explicit, &hash)?;
+        self.db = Some(Project { db, db_path, hash });
+        self.sync()?;
+        self.program()
+    }
+
+    fn program(&self) -> Result<Program, String> {
+        let engine = &self.engine;
+        Ok(Program {
+            info: engine.binary_info().cloned().ok_or("No program is open")?,
+            db_path: self.project()?.db_path.clone(),
+            functions: Arc::new(engine.functions().map_err(text)?),
+            call_graph: Arc::new(engine.call_graph().map_err(text)?),
+            xrefs: engine.xrefs().map_err(text)?,
+            strings: engine.strings().map_err(text)?,
+            imports: Arc::new(engine.imports().map_err(text)?),
+            exports: Arc::new(engine.exports().map_err(text)?),
+            data: Arc::new(engine.data_symbols().map_err(text)?),
+            types: Arc::new(engine.types().map_err(text)?),
+            data_model: engine.data_model(),
+            edits: self.edits()?,
+        })
+    }
+
+    fn function(&self, address: Address) -> Result<Function, String> {
+        let info = self.engine.binary_info().ok_or("No program is open")?;
+        let instructions = self.engine.disassemble(address, 20_000).map_err(text)?;
+        let code = self
             .engine
-            .decompile(addr)
-            .unwrap_or_else(|err| format!("// Decompilation unavailable at {addr:#x}: {err}\n"));
-        let heuristics = analyze_function_heuristics(info, addr, &instructions, Some(&raw_c));
-        Ok(FunctionAnalysisSnapshot {
-            addr,
+            .decompile_function(address)
+            .unwrap_or_else(|err| {
+                Decompilation::from_text(address, &format!("// This function has no C code: {err}"))
+            });
+        let heuristics =
+            analyze_function_heuristics(info, address, &instructions, Some(&code.text()));
+        Ok(Function {
+            address,
+            flow: FlowGraph::build(&instructions),
             instructions,
-            raw_c,
+            code,
             heuristics,
-            unbounded,
+            source: self.engine.source_location(address),
         })
     }
 
-    /// Makes the engine reflect the accepted edits. Returns what it could not apply.
-    fn sync_engine(&self) -> Result<Vec<String>, String> {
-        let annotations = self.read_db_state()?.annotations;
-        self.engine
-            .apply_annotations(&annotations)
-            .map_err(|e| e.to_string())
-    }
-
-    fn handle_load(
-        &mut self,
-        path: PathBuf,
-        explicit_db: Option<PathBuf>,
-    ) -> Result<LoadedProjectSnapshot, String> {
-        self.engine.load_binary(&path).map_err(|e| e.to_string())?;
-        let info = self
-            .engine
-            .binary_info()
-            .cloned()
-            .ok_or_else(|| "engine returned no binary info".to_string())?;
-
-        let mut db_path = explicit_db
-            .clone()
-            .unwrap_or_else(|| default_db_path(&path));
-        let db = match ProjectDb::open(&db_path) {
-            Ok(db) => db,
-            Err(_) if explicit_db.is_none() && !db_path.exists() => {
-                let root = crate::paths::data_dir().join("Projects");
-                std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-                db_path = root.join(format!("{}.sqlite", info.binary_hash));
-                ProjectDb::open(&db_path).map_err(|e| e.to_string())?
-            }
-            Err(e) => return Err(e.to_string()),
-        };
-        let functions = self.engine.functions().map_err(|e| e.to_string())?;
-        let call_graph = self.engine.call_graph().unwrap_or_default();
-
-        self.binary_hash = Some(info.binary_hash.clone());
-        self.db_path = Some(db_path.clone());
-        self.db = Some(db);
-
-        let db_state = self.read_db_state()?;
-        self.sync_engine()?;
-
-        Ok(LoadedProjectSnapshot {
-            info,
-            db_path,
-            functions,
-            call_graph,
-            annotations: db_state.annotations,
-            pending_proposals: db_state.pending_proposals,
-            edit_log_count: db_state.edit_log_count,
+    fn edits(&self) -> Result<Edits, String> {
+        let Project { db, hash, .. } = self.project()?;
+        Ok(Edits {
+            annotations: db.annotations(hash).map_err(text)?,
+            proposals: db.pending_proposals(hash).map_err(text)?,
+            log_len: db.edit_log(hash).map_err(text)?.len(),
         })
     }
 
-    fn build_mutation_snapshot(
-        &self,
-        entry: &EditEntry,
-        active_addr: Option<u64>,
-        status_message: String,
-    ) -> Result<ProposalMutationSnapshot, String> {
-        let db_state = self.read_db_state()?;
-        let functions = self.engine.functions().map_err(|e| e.to_string())?;
-        let refreshed_analysis = match active_addr {
-            Some(addr) if entry.kind == EditKind::Rename || entry.address == addr => self
-                .inspect(addr, self.last_disasm_limit, self.last_unbounded)
-                .ok(),
-            _ => None,
-        };
-        Ok(ProposalMutationSnapshot {
-            db_state,
-            functions,
-            refreshed_analysis,
-            status_message,
+    /// Makes the engine reflect the accepted edits. Returns those it cannot use.
+    fn sync(&mut self) -> Result<Vec<String>, String> {
+        let annotations = self.edits()?.annotations;
+        self.problems = self.engine.apply_annotations(&annotations).map_err(text)?;
+        Ok(self.problems.clone())
+    }
+
+    fn change(&self, entry: Option<EditEntry>) -> Result<Change, String> {
+        Ok(Change {
+            edits: self.edits()?,
+            types: Arc::new(self.engine.types().map_err(text)?),
+            entry,
+            problems: self.problems.clone(),
         })
     }
 }
 
-fn default_db_path(binary_path: &Path) -> PathBuf {
-    let mut path = binary_path.as_os_str().to_os_string();
-    path.push(".mirage.sqlite");
-    PathBuf::from(path)
-}
-
-fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
-    let mut state = WorkerState {
-        engine,
-        db: None,
-        db_path: None,
-        binary_hash: None,
-        last_disasm_limit: 256,
-        last_unbounded: false,
-    };
-
-    while let Ok(req) = rx.recv() {
-        match req {
-            WorkerRequest::LoadBinary {
-                path,
-                db_path,
-                reply,
-            } => {
-                let _ = reply.send(state.handle_load(path, db_path));
-            }
-            WorkerRequest::InspectFunction {
-                addr,
-                disasm_limit,
-                unbounded,
-                reply,
-            } => {
-                state.last_disasm_limit = disasm_limit;
-                state.last_unbounded = unbounded;
-                let _ = reply.send(state.inspect(addr, disasm_limit, unbounded));
-            }
-            WorkerRequest::ReDecompile { addr, reply } => {
-                let _ =
-                    reply.send(state.inspect(addr, state.last_disasm_limit, state.last_unbounded));
-            }
-            WorkerRequest::AcceptProposal {
-                edit_id,
-                active_addr,
-                reply,
-            } => {
-                let result = (|| {
-                    let entry = state
-                        .db
-                        .as_mut()
-                        .ok_or_else(|| "no project database open".to_string())?
-                        .accept_edit(edit_id)
-                        .map_err(|e| e.to_string())?;
-                    state.sync_engine()?;
-                    let msg = format!(
-                        "Accepted {:?} @ {:#x} → {}",
-                        entry.kind, entry.address, entry.new_value
-                    );
-                    state.build_mutation_snapshot(&entry, active_addr, msg)
-                })();
-                let _ = reply.send(result);
-            }
-            WorkerRequest::RejectProposal { edit_id, reply } => {
-                let result = (|| {
-                    let db = state
-                        .db
-                        .as_mut()
-                        .ok_or_else(|| "no project database open".to_string())?;
-                    db.reject_edit(edit_id).map_err(|e| e.to_string())?;
-                    state.read_db_state()
-                })();
-                let _ = reply.send(result);
-            }
-            WorkerRequest::Undo { active_addr, reply } => {
-                let result = (|| {
-                    let hash = state
-                        .binary_hash
-                        .clone()
-                        .ok_or_else(|| "no binary loaded".to_string())?;
-                    let undone = state
-                        .db
-                        .as_mut()
-                        .ok_or_else(|| "no project database open".to_string())?
-                        .undo(&hash)
-                        .map_err(|e| e.to_string())?;
-                    match undone {
-                        Some(entry) => {
-                            state.sync_engine()?;
-                            let msg = format!("Undid {:?} @ {:#x}", entry.kind, entry.address);
-                            state.build_mutation_snapshot(&entry, active_addr, msg)
-                        }
-                        None => Ok(ProposalMutationSnapshot {
-                            db_state: state.read_db_state()?,
-                            functions: state.engine.functions().map_err(|e| e.to_string())?,
-                            refreshed_analysis: None,
-                            status_message: "Nothing to undo".to_string(),
-                        }),
-                    }
-                })();
-                let _ = reply.send(result);
-            }
-            WorkerRequest::Redo { active_addr, reply } => {
-                let result = (|| {
-                    let hash = state
-                        .binary_hash
-                        .clone()
-                        .ok_or_else(|| "no binary loaded".to_string())?;
-                    let redone = state
-                        .db
-                        .as_mut()
-                        .ok_or_else(|| "no project database open".to_string())?
-                        .redo(&hash)
-                        .map_err(|e| e.to_string())?;
-                    match redone {
-                        Some(entry) => {
-                            state.sync_engine()?;
-                            let msg = format!("Redid {:?} @ {:#x}", entry.kind, entry.address);
-                            state.build_mutation_snapshot(&entry, active_addr, msg)
-                        }
-                        None => Ok(ProposalMutationSnapshot {
-                            db_state: state.read_db_state()?,
-                            functions: state.engine.functions().map_err(|e| e.to_string())?,
-                            refreshed_analysis: None,
-                            status_message: "Nothing to redo".to_string(),
-                        }),
-                    }
-                })();
-                let _ = reply.send(result);
-            }
-            WorkerRequest::HumanEdit {
-                addr,
-                kind,
-                new_name,
-                reply,
-            } => {
-                let result = (|| {
-                    let hash = state
-                        .binary_hash
-                        .clone()
-                        .ok_or_else(|| "no binary loaded".to_string())?;
-                    let entry = state
-                        .db
-                        .as_mut()
-                        .ok_or_else(|| "no project database open".to_string())?
-                        .apply_human_edit(NewEdit {
-                            binary_hash: hash,
-                            address: addr,
-                            kind,
-                            slot: String::new(),
-                            source: EditSource::Human,
-                            new_value: new_name,
-                            rationale: None,
-                            confidence: None,
-                        })
-                        .map_err(|e| e.to_string())?;
-                    state.sync_engine()?;
-                    let msg = format!("Saved {:?} @ {:#x}", kind, entry.address);
-                    state.build_mutation_snapshot(
-                        &entry,
-                        (kind == EditKind::Rename).then_some(addr),
-                        msg,
-                    )
-                })();
-                let _ = reply.send(result);
-            }
-            WorkerRequest::RefreshDb { reply } => {
-                let _ = reply.send(state.read_db_state());
-            }
-            WorkerRequest::Shutdown => break,
+/// The database sits next to the program, or in the user's data folder when that is read-only.
+fn open_db(
+    binary: &Path,
+    explicit: Option<PathBuf>,
+    hash: &str,
+) -> Result<(ProjectDb, PathBuf), String> {
+    if let Some(path) = explicit {
+        return Ok((ProjectDb::open(&path).map_err(text)?, path));
+    }
+    let mut beside = binary.as_os_str().to_os_string();
+    beside.push(".mirage.sqlite");
+    let beside = PathBuf::from(beside);
+    match ProjectDb::open(&beside) {
+        Ok(db) => Ok((db, beside)),
+        Err(_) if !beside.exists() => {
+            let root = crate::paths::data_dir().join("Projects");
+            std::fs::create_dir_all(&root).map_err(text)?;
+            let path = root.join(format!("{hash}.sqlite"));
+            Ok((ProjectDb::open(&path).map_err(text)?, path))
         }
+        Err(err) => Err(text(err)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::Mutex;
+
     use mirage_core::{ArchKind, BinaryFormat, CoreResult, FunctionOrigin};
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
 
-    struct MockWorkerEngine {
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeEngine {
         info: Option<BinaryInfo>,
-        names: Arc<Mutex<BTreeMap<u64, String>>>,
+        applied: Mutex<ProjectAnnotations>,
     }
 
-    impl MockWorkerEngine {
-        fn new() -> Self {
-            let mut map = BTreeMap::new();
-            map.insert(0x1000, "FUN_1000".to_string());
-            Self {
-                info: None,
-                names: Arc::new(Mutex::new(map)),
-            }
-        }
-    }
-
-    impl AnalysisEngine for MockWorkerEngine {
+    impl AnalysisEngine for FakeEngine {
         fn load_binary(&mut self, path: &Path) -> CoreResult<()> {
             self.info = Some(BinaryInfo {
                 path: path.to_string_lossy().into_owned(),
-                binary_hash: "mockhash".to_string(),
+                binary_hash: "hash".into(),
                 format: BinaryFormat::Pe64,
                 arch: ArchKind::X86_64,
-                language_id: "x86:LE:64:default:windows".to_string(),
+                language_id: "x86:LE:64:default:windows".into(),
                 image_base: 0x1000,
                 entry_point: Some(0x1000),
                 is_stripped: true,
@@ -572,34 +381,29 @@ mod tests {
         }
 
         fn functions(&self) -> CoreResult<Vec<FunctionInfo>> {
-            let guard = self.names.lock().unwrap();
-            Ok(guard
-                .iter()
-                .map(|(&addr, name)| FunctionInfo {
-                    size_hint: Some(16),
-                    ..FunctionInfo::new(addr, name.clone(), FunctionOrigin::Discovered)
-                })
-                .collect())
+            Ok(vec![FunctionInfo::new(
+                0x1000,
+                "sub_1000",
+                FunctionOrigin::Discovered,
+            )])
         }
 
         fn disassemble(&self, addr: u64, _count: usize) -> CoreResult<Vec<Instruction>> {
             Ok(vec![Instruction {
                 address: addr,
                 bytes: vec![0xc3],
-                mnemonic: "RET".to_string(),
+                mnemonic: "ret".into(),
                 operands: String::new(),
             }])
         }
 
         fn decompile(&self, addr: u64) -> CoreResult<String> {
-            let name = self
-                .names
-                .lock()
-                .unwrap()
+            let applied = self.applied.lock().unwrap();
+            let name = applied
+                .renames
                 .get(&addr)
-                .cloned()
-                .unwrap_or_else(|| "unknown".to_string());
-            Ok(format!("void {name}(void) {{ return; }}"))
+                .map_or("sub_1000", String::as_str);
+            Ok(format!("void {name}(void)\n{{\n}}"))
         }
 
         fn call_graph(&self) -> CoreResult<CallGraph> {
@@ -607,111 +411,93 @@ mod tests {
         }
 
         fn apply_annotations(&self, annotations: &ProjectAnnotations) -> CoreResult<Vec<String>> {
-            let mut names = self.names.lock().unwrap();
-            let name = annotations.renames.get(&0x1000).cloned();
-            names.insert(0x1000, name.unwrap_or_else(|| "FUN_1000".into()));
-            Ok(Vec::new())
+            self.applied.lock().unwrap().clone_from(annotations);
+            let bad = annotations
+                .signatures
+                .values()
+                .filter(|text| !text.contains('('));
+            Ok(bad.map(|text| format!("cannot read `{text}`")).collect())
         }
     }
 
+    fn open(name: &str) -> (WorkerHandle, PathBuf) {
+        let db = std::env::temp_dir().join(format!("mirage-{name}-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&db);
+        let worker = WorkerHandle::spawn(Box::new(FakeEngine::default()));
+        let program = worker.load("fake.exe".into(), Some(db.clone())).unwrap();
+        assert_eq!(program.functions.len(), 1);
+        (worker, db)
+    }
+
+    fn code(worker: &WorkerHandle) -> String {
+        worker.function(0x1000).unwrap().code.text()
+    }
+
     #[test]
-    fn worker_handles_load_inspect_accept_reject_undo_redo_and_refresh() {
-        let db_path =
-            std::env::temp_dir().join(format!("mirage_worker_test_{}.sqlite", std::process::id()));
-        let _ = std::fs::remove_file(&db_path);
+    fn edits_reach_the_engine_and_can_be_undone() {
+        let (worker, db) = open("edits");
+        assert!(code(&worker).contains("sub_1000"));
+        let edit = |kind, value: &str| worker.edit(0x1000, kind, String::new(), value.into());
+        let change = edit(EditKind::Rename, "handler").unwrap();
+        assert_eq!(change.edits.annotations.renames[&0x1000], "handler");
+        assert!(code(&worker).contains("handler"));
+        assert!(worker.undo().unwrap().entry.is_some());
+        assert!(code(&worker).contains("sub_1000"));
+        worker.redo().unwrap();
+        assert!(code(&worker).contains("handler"));
+        // An empty name brings the original back.
+        edit(EditKind::Rename, "").unwrap();
+        assert!(code(&worker).contains("sub_1000"));
+        let _ = std::fs::remove_file(db);
+    }
 
-        let handle = WorkerHandle::spawn(Box::new(MockWorkerEngine::new()));
-        let loaded = handle
-            .load_binary(PathBuf::from("mock.exe"), Some(db_path.clone()))
-            .unwrap();
-        assert_eq!(loaded.functions.len(), 1);
-
-        let analysis = handle.inspect_function(0x1000, 64, false).unwrap();
-        assert!(analysis.raw_c.contains("FUN_1000"));
-
-        // Stage two proposals externally (simulating mirage-mcp).
-        let (p1, p2) = {
-            let mut db = ProjectDb::open(&db_path).unwrap();
-            let p1 = db
-                .propose_edit(NewEdit {
-                    binary_hash: "mockhash".to_string(),
-                    address: 0x1000,
-                    kind: EditKind::Rename,
-                    slot: String::new(),
-                    source: EditSource::Agent,
-                    new_value: "parse_hdr".to_string(),
-                    rationale: Some("looks like header parser".to_string()),
-                    confidence: Some(0.9),
-                })
-                .unwrap();
-            let p2 = db
-                .propose_edit(NewEdit {
-                    binary_hash: "mockhash".to_string(),
-                    address: 0x1000,
-                    kind: EditKind::Comment,
-                    slot: String::new(),
-                    source: EditSource::Agent,
-                    new_value: "noop".to_string(),
-                    rationale: None,
-                    confidence: None,
-                })
-                .unwrap();
-            (p1, p2)
-        };
-
-        let refreshed = handle.refresh_db().unwrap();
-        assert_eq!(refreshed.pending_proposals.len(), 2);
-
-        let accepted = handle.accept_proposal(p1.id, Some(0x1000)).unwrap();
-        assert!(
-            accepted
-                .refreshed_analysis
-                .unwrap()
-                .raw_c
-                .contains("parse_hdr")
-        );
-
-        let after_reject = handle.reject_proposal(p2.id).unwrap();
-        assert!(after_reject.pending_proposals.is_empty());
-
-        let undone = handle.undo(Some(0x1000)).unwrap();
-        assert!(
-            undone
-                .refreshed_analysis
-                .unwrap()
-                .raw_c
-                .contains("FUN_1000")
-        );
-
-        let redone = handle.redo(Some(0x1000)).unwrap();
-        assert!(
-            redone
-                .refreshed_analysis
-                .unwrap()
-                .raw_c
-                .contains("parse_hdr")
-        );
-
-        let edited = handle
-            .human_edit(0x1000, EditKind::Rename, "handler".into())
-            .unwrap();
-        assert_eq!(edited.db_state.annotations.renames[&0x1000], "handler");
-        let edited = handle
-            .human_edit(0x1004, EditKind::Comment, "branch".into())
-            .unwrap();
-        assert_eq!(edited.db_state.annotations.comments[&0x1004], "branch");
-        let edited = handle
-            .human_edit(
+    #[test]
+    fn unusable_edits_are_refused() {
+        let (worker, db) = open("refused");
+        let edit = |value: &str| {
+            worker.edit(
                 0x1000,
                 EditKind::FunctionSignature,
-                "void handler(void)".into(),
+                String::new(),
+                value.into(),
             )
-            .unwrap();
+        };
+        assert_eq!(edit("nonsense").unwrap_err(), "cannot read `nonsense`");
+        assert!(worker.edits().unwrap().annotations.signatures.is_empty());
+        edit("void f(int a)").unwrap();
+        assert_eq!(edit("nonsense").unwrap_err(), "cannot read `nonsense`");
         assert_eq!(
-            edited.db_state.annotations.signatures[&0x1000],
-            "void handler(void)"
+            worker.edits().unwrap().annotations.signatures[&0x1000],
+            "void f(int a)"
         );
-        handle.shutdown();
-        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(db);
+    }
+
+    #[test]
+    fn proposals_wait_for_a_decision() {
+        let (worker, path) = open("proposals");
+        let propose = |kind, value: &str| {
+            let mut db = ProjectDb::open(&path).unwrap();
+            db.propose_edit(NewEdit {
+                binary_hash: "hash".into(),
+                address: 0x1000,
+                kind,
+                slot: String::new(),
+                source: EditSource::Agent,
+                new_value: value.into(),
+                rationale: Some("reads a header".into()),
+                confidence: Some(0.9),
+            })
+            .unwrap()
+            .id
+        };
+        let rename = propose(EditKind::Rename, "parse_header");
+        let comment = propose(EditKind::Comment, "noise");
+        assert_eq!(worker.edits().unwrap().proposals.len(), 2);
+        assert!(code(&worker).contains("sub_1000"));
+        worker.accept(rename).unwrap();
+        assert!(code(&worker).contains("parse_header"));
+        assert!(worker.reject(comment).unwrap().edits.proposals.is_empty());
+        let _ = std::fs::remove_file(path);
     }
 }

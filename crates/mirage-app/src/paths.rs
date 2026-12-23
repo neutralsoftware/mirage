@@ -19,6 +19,10 @@ pub fn home() -> PathBuf {
 
 /// Settings, recent projects and fallback databases.
 pub fn data_dir() -> PathBuf {
+    // Tests stay away from the projects and settings of whoever runs them.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("mirage-test-{}", std::process::id()));
+    }
     if let Some(dir) = var("MIRAGE_DATA_DIR") {
         return dir;
     }
@@ -46,6 +50,15 @@ pub fn bundled_sample() -> Option<PathBuf> {
     ]
     .into_iter()
     .find(|p| p.is_file())
+}
+
+/// A path as people type or paste it: `~/a.out`, or in quotes.
+pub fn expand(text: &str) -> PathBuf {
+    let text = text.trim().trim_matches(['"', '\'']);
+    match text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+        Some(rest) => home().join(rest),
+        None => PathBuf::from(text),
+    }
 }
 
 /// `~/Downloads/a.out` instead of the full path when the file is below the home directory.
