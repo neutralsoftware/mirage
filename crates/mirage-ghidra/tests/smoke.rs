@@ -1,3 +1,7 @@
+//! Compiles a sample for each platform. Needs macOS with clang, MinGW and zig; the programs in
+//! `fixtures/` cover the same ground everywhere else.
+#![cfg(target_os = "macos")]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -202,10 +206,9 @@ fn smoke_native_macho_unstripped_and_stripped() {
 #[test]
 fn smoke_stripped_pe_win64() {
     let mingw = "/opt/homebrew/bin/x86_64-w64-mingw32-gcc";
-    assert!(
-        Path::new(mingw).exists(),
-        "expected mingw compiler at {mingw}"
-    );
+    if !Path::new(mingw).exists() {
+        return eprintln!("skipped: {mingw} is not installed");
+    }
 
     let tmp = TempDirGuard::new("pe64");
     let src = tmp.write_sample();
@@ -293,7 +296,9 @@ fn smoke_stripped_pe_win64() {
 #[test]
 fn smoke_stripped_elf_x86_64() {
     let zig = "/opt/homebrew/bin/zig";
-    assert!(Path::new(zig).exists(), "expected zig at {zig}");
+    if !Path::new(zig).exists() {
+        return eprintln!("skipped: {zig} is not installed");
+    }
 
     let tmp = TempDirGuard::new("elf64");
     let src = tmp.write_sample();

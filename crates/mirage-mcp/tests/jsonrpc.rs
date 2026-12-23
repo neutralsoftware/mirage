@@ -423,6 +423,7 @@ impl Drop for TempDirGuard {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn end_to_end_ghidra_mcp_session() {
     let tmp = TempDirGuard::new("session");
