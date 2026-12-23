@@ -26,6 +26,14 @@ pub trait AnalysisEngine: Send + Sync {
     fn processors(&self) -> &[ProcessorInfo] {
         &[]
     }
+    /// Uses the library signatures in this folder from the next program on.
+    fn use_signatures(&mut self, _folder: &Path) {}
+    /// Signatures of the open library, as the text to keep in such a folder, and their number.
+    fn make_signatures(&self) -> CoreResult<(String, usize)> {
+        Err(CoreError::LoadFailed(
+            "this engine cannot make library signatures".into(),
+        ))
+    }
     fn binary_info(&self) -> Option<&BinaryInfo>;
     fn functions(&self) -> CoreResult<Vec<FunctionInfo>>;
     fn disassemble(&self, addr: u64, count: usize) -> CoreResult<Vec<Instruction>>;

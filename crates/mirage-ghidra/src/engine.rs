@@ -15,6 +15,7 @@ use crate::backend::{Backend, FunctionFacts, LocalEdits, StackLocal, Surrounding
 use crate::debug::{self, DebugInfo};
 use crate::image::Image;
 use crate::lift::Lifter;
+use crate::signature::{self, Signatures};
 use crate::{disasm, golang, prologue, scan, strings};
 
 /// Everything derived from the file. Immutable once loaded.
@@ -56,6 +57,8 @@ pub struct GhidraEngine {
     state: Option<(Arc<Loaded>, Mutex<Session>)>,
     path: PathBuf,
     options: LoadOptions,
+    /// Folder with library signatures.
+    signatures: Option<PathBuf>,
 }
 
 fn file_name(path: &Path) -> String {
@@ -98,7 +101,9 @@ impl GhidraEngine {
             .unwrap_or_default();
         let name = file_name(path);
         let mut backend = Backend::new(&name, &image)?;
-        let mut loaded = Loaded::analyze(&mut image, debug, &mut backend)?;
+        let libraries = self.signatures.as_deref().map(signature::read_folder);
+        let libraries = libraries.unwrap_or_default();
+        let mut loaded = Loaded::analyze(&mut image, debug, &mut backend, &libraries)?;
         let session = loaded.session(BTreeMap::new(), TypeLibrary::default(), backend);
         loaded.image = image;
         self.path = path.to_path_buf();
@@ -108,7 +113,12 @@ impl GhidraEngine {
 }
 
 impl Loaded {
-    fn analyze(image: &mut Image, debug: DebugInfo, backend: &mut Backend) -> CoreResult<Self> {
+    fn analyze(
+        image: &mut Image,
+        debug: DebugInfo,
+        backend: &mut Backend,
+        libraries: &[Signatures],
+    ) -> CoreResult<Self> {
         use crate::image::Seed;
         let library = standard_library(image.is_windows, image.data_model());
         for (&address, function) in &debug.functions {
@@ -152,6 +162,18 @@ impl Loaded {
             false => backend.lifter(image),
         };
         let mut scanned = scan::scan(image, lifter.as_ref().map(|(l, c)| (l, c)));
+
+        let unnamed = image.seeds.iter().filter(|(_, seed)| seed.name.is_none());
+        let unnamed: Vec<Address> = unnamed.map(|(&address, _)| address).collect();
+        for (address, (name, library)) in
+            signature::recognize(libraries, image, unnamed.into_iter())
+        {
+            if let Some(seed) = image.seeds.get_mut(&address) {
+                seed.name = Some(name);
+                seed.origin = FunctionOrigin::Library;
+                image.members.insert(address, library);
+            }
+        }
 
         let mut imports = std::mem::take(&mut image.imports);
         let mut slots = HashMap::new();
@@ -223,6 +245,7 @@ impl Loaded {
         let is_static = imports.is_empty();
         for (&address, function) in &functions {
             let is_library = function.origin == FunctionOrigin::ImportStub
+                || function.origin == FunctionOrigin::Library
                 || (is_static && function.origin == FunctionOrigin::SymbolTable);
             if signatures.contains_key(&address) {
                 continue;
@@ -1003,6 +1026,30 @@ impl AnalysisEngine for GhidraEngine {
     fn load_with(&mut self, path: &Path, options: &LoadOptions) -> CoreResult<()> {
         self.options = options.clone();
         self.open(path, None)
+    }
+
+    fn use_signatures(&mut self, folder: &Path) {
+        self.signatures = Some(folder.to_path_buf());
+    }
+
+    fn make_signatures(&self) -> CoreResult<(String, usize)> {
+        let loaded = self.loaded()?;
+        let is_library = matches!(
+            loaded.info.format,
+            mirage_core::BinaryFormat::Archive | mirage_core::BinaryFormat::Object
+        );
+        if !is_library {
+            return Err(CoreError::LoadFailed(
+                "Signatures come from static libraries and object files".into(),
+            ));
+        }
+        let functions = loaded.functions.values().filter_map(|f| {
+            let is_named = !f.is_auto_named() && f.origin != FunctionOrigin::ImportStub;
+            let size = f.size_hint.filter(|_| is_named)?;
+            Some((f.address, f.name.clone(), size))
+        });
+        let made = Signatures::make(&file_name(&self.path), &loaded.image, functions);
+        Ok((made.write(), made.len()))
     }
 
     fn processors(&self) -> &[ProcessorInfo] {

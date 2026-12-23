@@ -376,3 +376,32 @@ fn files_without_a_header_need_a_processor() {
     loaded.unwrap();
     assert_contains(&engine.decompile(0x8000).unwrap(), &["return 0x2a;"]);
 }
+
+#[test]
+fn signatures_name_the_library_inside_a_stripped_program() {
+    let folder = std::env::temp_dir().join(format!("mirage-signatures-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (text, count) = load("libstack-linux-x64.a").make_signatures().unwrap();
+    assert_eq!(count, 3);
+    std::fs::write(folder.join("stack.sig"), text).unwrap();
+
+    assert!(
+        !load("uses-stack.elf")
+            .functions()
+            .unwrap()
+            .iter()
+            .any(|f| f.name == "stack_push")
+    );
+    let mut engine = GhidraEngine::new();
+    engine.use_signatures(&folder);
+    let loaded = engine.load_binary(&fixture("uses-stack.elf"));
+    std::fs::remove_dir_all(&folder).unwrap();
+    loaded.unwrap();
+    for name in ["stack_push", "stack_pop", "stack_print"] {
+        let found = function(&engine, name);
+        assert_eq!(found.origin, FunctionOrigin::Library);
+        assert_eq!(found.library.as_deref(), Some("libstack-linux-x64.a"));
+    }
+    assert_contains(&code(&engine, "main"), &["stack_push(", "stack_print("]);
+    assert!(load("shop.elf").make_signatures().is_err());
+}

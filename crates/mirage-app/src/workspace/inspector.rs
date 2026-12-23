@@ -37,6 +37,7 @@ fn origin(origin: FunctionOrigin) -> &'static str {
         FunctionOrigin::DynamicSymbol => "Dynamic symbol",
         FunctionOrigin::ImportStub => "Imported",
         FunctionOrigin::ExportTable => "Exported",
+        FunctionOrigin::Library => "Library signature",
         FunctionOrigin::EntryFallback => "Entry point",
         FunctionOrigin::Discovered | FunctionOrigin::Requested => "Found by analysis",
     }

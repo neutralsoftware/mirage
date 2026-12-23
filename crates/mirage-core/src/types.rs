@@ -131,6 +131,8 @@ pub enum FunctionOrigin {
     SymbolTable,
     DynamicSymbol,
     ImportStub,
+    /// Recognized as part of a static library.
+    Library,
     ExportTable,
     Discovered,
     EntryFallback,

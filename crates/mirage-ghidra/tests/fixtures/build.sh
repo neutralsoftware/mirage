@@ -41,6 +41,8 @@ macos-arm64 aarch64-macos
 windows-arm64 aarch64-windows-gnu
 linux-mips mips-linux-gnueabihf.2.28
 TARGETS
-cp shop-*.elf libstack-*.a "$here"
+# A stripped program that contains the library.
+zig cc -target x86_64-linux-gnu.2.28 -O1 -s -fno-sanitize=all -o uses-stack.elf uses-stack.c libstack-linux-x64.a
+cp shop-*.elf uses-stack.elf libstack-*.a "$here"
 cp shop.elf shop-stripped-arm64.elf shop-stripped.exe scene.exe scene.pdb "$here"
 rm -r "$work"

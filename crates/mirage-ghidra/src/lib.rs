@@ -20,6 +20,7 @@ mod pdb;
 mod processor;
 mod prologue;
 mod scan;
+mod signature;
 mod strings;
 mod sweep;
 

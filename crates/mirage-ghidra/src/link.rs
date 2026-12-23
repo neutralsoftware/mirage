@@ -637,7 +637,9 @@ impl Linker<'_> {
                     {
                         let at = base + offset;
                         if is_code {
-                            self.out.patched.push(at..at + size as u64);
+                            let (before, after) = rewritten(self.arch, &relocation);
+                            let end = at + size as u64 + after;
+                            self.out.patched.push(at - before..end);
                         } else if size as u64 == word && relocation.subtractor().is_none() {
                             let value = take(
                                 data.get(offset as usize..offset as usize + size)
@@ -692,6 +694,17 @@ fn needs_table(arch: Architecture, relocation: &Relocation) -> bool {
         Architecture::Mips | Architecture::Mips64 => matches!(elf, Some(9 | 11)),
         Architecture::I386 => matches!(elf, Some(3 | 43)),
         _ => false,
+    }
+}
+
+/// Linkers also replace instructions around some places: loads from the table by the address
+/// itself, and empty instructions after calls. Bytes before and after the place.
+fn rewritten(arch: Architecture, relocation: &Relocation) -> (u64, u64) {
+    match (arch, types(relocation).0) {
+        (Architecture::X86_64, Some(42)) => (3, 0),
+        (Architecture::X86_64, Some(41)) | (Architecture::I386, Some(43)) => (2, 0),
+        (Architecture::PowerPc64, Some(10)) => (0, 4),
+        _ => (0, 0),
     }
 }
 
