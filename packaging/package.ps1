@@ -20,6 +20,8 @@ if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory $out | Out-Null
 Copy-Item target\release\mirage-app.exe "$out\Mirage.exe"
 Copy-Item target\release\mirage-mcp.exe $out
-Copy-Item docs\getting-started.md, crates\mirage-app\assets\fonts\OFL.txt $out
+Copy-Item crates\mirage-app\assets\fonts\OFL.txt $out
+(Get-Content -Raw -Encoding utf8 docs\getting-started.md) -replace '\bCmd ', 'Ctrl ' |
+    Set-Content -Encoding utf8 "$out\getting-started.md"
 Compress-Archive -Force "$out\*" target\Mirage-Windows.zip
 Write-Host 'Built target\Mirage-Windows.zip'

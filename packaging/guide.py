@@ -56,6 +56,7 @@ th, td {{ padding: 9px 24px 9px 0; border-bottom: 1px solid var(--line); vertica
 {header}
 <main>
 {body}
+<p>On Windows, press Ctrl instead of ⌘.</p>
 </main>
 </html>
 """)

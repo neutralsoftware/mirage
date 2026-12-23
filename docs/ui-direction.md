@@ -1,20 +1,24 @@
-# Mirage UI Direction
+# How Mirage looks
 
-Based on the three attached reference screenshots (T3 Code, Ask, and Aside), Mirage v0.1 should adopt a **dark-mode-first**, lightweight, modern desktop aesthetic that avoids heavy legacy reverse-engineering chrome.
+Mirage is quiet, so that the code stands out.
 
-## Visual Language
-- **Dark-mode first:** Layered neutral charcoal/graphite surfaces with subtle elevation shifts rather than loud borders or saturated backgrounds.
-- **Hairline dividers:** Thin, low-contrast 1px separators between sidebar, split code panes, breadcrumb bar, and proposal drawer.
-- **Soft rounded active pills:** Rounded selection highlights in the virtualized function sidebar and active tab/toggle indicators.
-- **Uncluttered breadcrumb top bar:** Minimal top chrome showing binary name, format/arch badge, active function address/symbol, and quick view toggles (Raw vs. Annotated C, proposal drawer).
-- **Centered floating Command Palette (`Cmd/Ctrl+K`):** Clean modal search bar inspired by the centered rounded input aesthetic for jumping to addresses/symbols, toggling annotations, and triggering re-decompile.
-- **Generous breathing room & crisp typography:** Monospace alignment for disassembly columns (`address | bytes | mnemonic | operands`) and decompiled C; clean sans-serif UI chrome.
+- **No accent color.** Surfaces, text and buttons are shades of one gray. Color is only used where it carries meaning: syntax, taken and untaken jumps, warnings. Every color is in `theme.rs`, in a light and a dark variant.
+- **Text is the drawing material.** The mark, the graphs and the call tree are made of characters in Geist Mono. A graph on screen is the same graph that **Copy as text** copies.
+- **Two typefaces.** Geist for the interface, Geist Mono for code and addresses. Geist Pixel is only for the name on the start page and the site. All are inside the program, so they look the same on every system.
+- **Hairlines instead of boxes.** Panes are split by one thin line. Only things that float, such as the search and dialogs, have a border and a shadow.
+- **One way in.** Everything can be found with Cmd K. A key that does the same is shown next to it.
+- **Short words.** Buttons say what they do. A screen without content says what to do next.
 
-## Layout
-1. **Left Sidebar:** Virtualized function list with instant fuzzy filtering and origin/rename indicators.
-2. **Center Split Pane:** Synchronized **Disassembly** and **Decompiled C** panes with clear distinction between engine ground truth and inferred ABI/type overlays.
-3. **Bottom / Right Drawer:** Pending AI proposals rendered as a clean git-style diff with explicit **Accept**, **Reject**, and **Undo/Redo** actions.
+## The mark
 
-## Architectural Boundary
-- `mirage-app` (`gpui`) must **never** couple directly to `ghidra-decompiler`.
-- All binary loading, disassembly, decompilation, call-graph extraction, and SQLite I/O run off the UI thread over channels/worker threads, surfacing lightweight loading states.
+Two peaks above a horizon and their reflection, which breaks up like a mirage over hot ground. The peaks form an M. On the start page the reflection drifts. `art.rs` draws it as text, `packaging/Icon.swift` as the app icon and `site/icon.svg` for the web.
+
+## The window
+
+- **Title bar:** back and forward, the search and the main actions. Mirage draws it itself, also on Windows, where it includes the caption buttons.
+- **Left:** every function, with a filter.
+- **Middle:** the open view, usually assembly next to C.
+- **Right:** details of what is selected.
+- **Bottom:** where you are.
+
+Narrow windows drop the side panes first. Long names end in an ellipsis.
