@@ -947,7 +947,7 @@ fn plain(text: &str) -> String {
     out.push_str(rest);
     let out = out.replace("**", "").replace('`', "");
     if cfg!(target_os = "macos") {
-        out.replace("Cmd ", "⌘")
+        out.replace("Cmd Shift ", "⇧⌘").replace("Cmd ", "⌘")
     } else {
         out.replace("Cmd ", "Ctrl ")
     }

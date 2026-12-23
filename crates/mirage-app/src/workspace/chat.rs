@@ -192,6 +192,8 @@ fn describe(tool: &str, arguments: &Value, project: &Project) -> (String, Option
         "propose_signature" => format!("Suggested a signature for {place}"),
         "propose_comment" => format!("Suggested a comment for {place}"),
         "propose_declaration" => "Suggested a C type".into(),
+        "propose_patch" => format!("Suggested other bytes at {place}"),
+        "find_bytes" => format!("Searched for {}", given("pattern")),
         other => other.replace('_', " "),
     };
     (text, address)

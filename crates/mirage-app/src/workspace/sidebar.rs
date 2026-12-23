@@ -115,6 +115,7 @@ fn badge(function: &FunctionInfo, is_renamed: bool) -> (&'static str, gpui::Rgba
         FunctionOrigin::DebugInfo => ("D", theme::c_type()),
         FunctionOrigin::ImportStub => ("I", theme::c_keyword()),
         FunctionOrigin::ExportTable => ("E", theme::c_global()),
+        FunctionOrigin::Library => ("L", theme::mnem_stack()),
         FunctionOrigin::SymbolTable | FunctionOrigin::DynamicSymbol => ("S", theme::c_param()),
         _ if !function.is_auto_named() => ("F", theme::c_string()),
         _ => ("·", theme::text_muted()),
