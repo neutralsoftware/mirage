@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use mirage_core::{
-    AnalysisEngine, FunctionInfo, FunctionOrigin, ProjectAnnotations, RecoveredType, XrefKind,
+    AnalysisEngine, ArchKind, BinaryFormat, CoreError, FunctionInfo, FunctionOrigin, LoadOptions,
+    ProjectAnnotations, RecoveredType, XrefKind,
 };
 use mirage_ghidra::GhidraEngine;
 
@@ -267,4 +268,111 @@ fn renames_functions_from_debug_info() {
         .unwrap();
     let text = engine.decompile(main).unwrap();
     assert_contains(&text, &["int main(int argc, char **argv)"]);
+}
+
+/// The same stripped program on every processor: `main`, imports and strings are all found again.
+#[test]
+fn other_processors_read_the_same() {
+    use ArchKind::*;
+    for (name, arch, pointer_size, big_endian) in [
+        ("x86", X86, 4, false),
+        ("arm", Arm, 4, false),
+        ("mips", Mips, 4, true),
+        ("powerpc", PowerPc, 4, true),
+        ("powerpc64", PowerPc64, 8, false),
+        ("riscv64", Riscv64, 8, false),
+        ("loongarch64", LoongArch64, 8, false),
+    ] {
+        let engine = load(&format!("shop-{name}.elf"));
+        let info = engine.binary_info().unwrap();
+        assert_eq!(info.arch, arch);
+        assert_eq!(info.pointer_size, pointer_size, "{name}");
+        assert_eq!(info.big_endian, big_endian, "{name}");
+        let main = code(&engine, "main");
+        println!("{name}: {main}");
+        assert_contains(
+            &main,
+            &[
+                "int main(int argc, char **argv)",
+                "printf(\"total %d (%d)\\n\"",
+                "strtol(",
+            ],
+        );
+        let others = engine.functions().unwrap();
+        let text: Vec<String> = others
+            .iter()
+            .filter(|f| f.is_auto_named() && f.size_hint.is_some_and(|size| size > 24))
+            .filter_map(|f| engine.decompile(f.address).ok())
+            .collect();
+        let text = text.join("\n");
+        assert_contains(
+            &text,
+            &[
+                "calloc(1, ",
+                "\"out of memory\\n\"",
+                "exit(1);",
+                "\"%s: %d x%u\\n\"",
+            ],
+        );
+        assert!(!text.contains("halt_baddata"), "{name}");
+    }
+}
+
+#[test]
+fn static_libraries_open_as_one_program() {
+    for (name, arch) in [
+        ("linux-x64", ArchKind::X86_64),
+        ("macos-arm64", ArchKind::Aarch64),
+        ("windows-arm64", ArchKind::Aarch64),
+        ("linux-mips", ArchKind::Mips),
+    ] {
+        let engine = load(&format!("libstack-{name}.a"));
+        let info = engine.binary_info().unwrap();
+        assert_eq!((info.format, info.arch), (BinaryFormat::Archive, arch));
+        let print = function(&engine, "stack_print");
+        assert_eq!(print.library.as_deref(), Some("stack-print.o"), "{name}");
+        let print = engine.decompile(print.address).unwrap();
+        println!("{name}: {print}");
+        // Text, functions of the C library and a variable of the other member.
+        assert_contains(
+            &print,
+            &[
+                "strlen(",
+                "printf(\"%s: %d values, %s (%zu)\\n\"",
+                "printf(\"  %d\\n\"",
+                "stack_errors",
+                "puts(\"there were errors\")",
+            ],
+        );
+        if name != "windows-arm64" {
+            assert_contains(&print, &["void stack_print(Stack *", "->next"]);
+        }
+        let push = code(&engine, "stack_push");
+        assert_contains(&push, &["malloc(", "stack_errors"]);
+        assert!(
+            engine
+                .exports()
+                .unwrap()
+                .iter()
+                .any(|e| e.name == "stack_pop")
+        );
+    }
+}
+
+#[test]
+fn files_without_a_header_need_a_processor() {
+    let path = std::env::temp_dir().join(format!("mirage-raw-{}.bin", std::process::id()));
+    std::fs::write(&path, [0xb8, 0x2a, 0, 0, 0, 0xc3]).unwrap();
+    let mut engine = GhidraEngine::new();
+    let unknown = engine.load_binary(&path);
+    let options = LoadOptions {
+        processor: Some("x86:LE:32:default:gcc".into()),
+        base: 0x8000,
+        ..LoadOptions::default()
+    };
+    let loaded = engine.load_with(&path, &options);
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(unknown, Err(CoreError::UnknownFormat { .. })));
+    loaded.unwrap();
+    assert_contains(&engine.decompile(0x8000).unwrap(), &["return 0x2a;"]);
 }
