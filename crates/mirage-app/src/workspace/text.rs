@@ -131,6 +131,26 @@ pub fn name_color(kind: NameKind) -> Rgba {
 }
 
 /// A small key cap, such as the ones next to commands.
+/// Cuts text that is longer than `max` characters. gpui only clips it, in the middle of a letter.
+pub fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    kept.trim_end().to_string() + "…"
+}
+
+/// Cuts the front of a path, because folders further in say more.
+pub fn shorten_path(path: &str, max: usize) -> String {
+    let count = path.chars().count();
+    if count <= max {
+        return path.to_string();
+    }
+    let tail: String = path.chars().skip(count + 1 - max).collect();
+    let start = tail.find(['/', '\\']).unwrap_or(0);
+    format!("…{}", &tail[start..])
+}
+
 pub fn key_cap(keys: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
@@ -150,4 +170,20 @@ pub fn caption(text: impl Into<SharedString>) -> Div {
         .font_family(theme::FONT_MONO)
         .text_color(theme::text_muted())
         .child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_is_cut_with_an_ellipsis() {
+        assert_eq!(shorten("main", 8), "main");
+        assert_eq!(shorten("std::vector", 8), "std::ve…");
+        assert_eq!(shorten_path("~/a.out", 20), "~/a.out");
+        assert_eq!(
+            shorten_path("~/Downloads/firmware/bin", 16),
+            "…/firmware/bin"
+        );
+    }
 }

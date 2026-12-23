@@ -3,7 +3,7 @@
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
 use mirage_core::{Address, EditEntry, EditKind, FunctionOrigin, TokenKind};
 
-use super::text::caption;
+use super::text::{caption, shorten};
 use super::{Pane, Side, View, Workspace};
 use crate::command::Command;
 use crate::project::{NameKind, Project};
@@ -265,7 +265,15 @@ impl Workspace {
             .rounded_sm()
             .cursor_pointer()
             .hover(|s| s.bg(theme::bg_hover()))
-            .child(mono(text).flex_1().min_w_0().truncate())
+            .child(
+                mono(shorten(
+                    &text,
+                    ((self.side_width - 36.) / 6.9) as usize - detail.len(),
+                ))
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+            )
             .child(mono(detail).flex_none().text_color(theme::text_muted()))
             .on_click(cx.listener(move |this, _, _, cx| this.go_to(to, cx)))
     }

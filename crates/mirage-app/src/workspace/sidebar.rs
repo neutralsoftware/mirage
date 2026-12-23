@@ -6,7 +6,7 @@ use gpui::{
 };
 use mirage_core::{Address, FunctionInfo, FunctionOrigin};
 
-use super::text::key_cap;
+use super::text::{key_cap, shorten};
 use super::{Pane, Workspace};
 use crate::command::Command;
 use crate::input::Input;
@@ -246,7 +246,10 @@ impl Workspace {
         let selected = current == Some(address);
         let focused = matches!(self.pane, Pane::Functions | Pane::FunctionFilter);
         let (letter, color) = badge(function, is_renamed);
+        // What fits next to the letter in this font size.
+        let room = ((self.sidebar_width - 52.) / 6.9) as usize;
         let unnamed = mirage_core::is_auto_name(&name);
+        let name = shorten(&crate::project::short_name(&name), room);
         let detail = match &function.hint {
             Some(hint) if unnamed => hint.clone(),
             _ => String::new(),
@@ -286,13 +289,16 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .when(!detail.is_empty(), |el| el.flex_none())
+                        .map(|el| match detail.is_empty() {
+                            true => el.flex_1(),
+                            false => el.flex_none(),
+                        })
                         .text_color(match function.origin {
                             FunctionOrigin::ImportStub => theme::text_muted(),
                             _ if unnamed => theme::text_secondary(),
                             _ => theme::text_primary(),
                         })
-                        .child(SharedString::from(crate::project::short_name(&name))),
+                        .child(SharedString::from(name)),
                 )
                 .when(!detail.is_empty(), |el| {
                     el.child(

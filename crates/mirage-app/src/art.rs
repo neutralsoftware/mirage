@@ -105,8 +105,10 @@ fn scene(time: f32) -> Vec<String> {
     let mut rows = Vec::with_capacity(ABOVE + BELOW + 1);
     let peak = HORIZON - RIDGE[1].1;
     let noise = |x: usize, y: usize| {
-        let mixed = (x * 0x9E37 + y * 0x85EB + 11).wrapping_mul(0x2545_F491_4F6C_DD1D);
-        (mixed >> 41) % 16
+        let mut mixed = (x * 73 + y * 179 + 7) as u64;
+        mixed = mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        mixed = (mixed ^ (mixed >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        (mixed >> 40) % 16
     };
     for row in 0..ABOVE {
         let height = peak * (ABOVE - row) as f32 / ABOVE as f32 - 0.012;

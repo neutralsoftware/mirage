@@ -3,7 +3,7 @@
 use gpui::{Context, FontWeight, KeyDownEvent, Window, div, prelude::*, px};
 
 use super::Workspace;
-use super::text::key_cap;
+use super::text::{key_cap, shorten_path};
 use crate::art;
 use crate::command::{Command, for_key};
 use crate::input::Input;
@@ -316,13 +316,20 @@ impl Workspace {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .truncate()
                                     .text_size(px(11.5))
                                     .text_color(theme::text_muted())
                                     .child(if gone {
                                         "File not found".into()
                                     } else {
-                                        folder
+                                        shorten_path(
+                                            &folder,
+                                            60usize
+                                                .saturating_sub(recent.name().chars().count())
+                                                .max(16),
+                                        )
                                     }),
                             ),
                     )
