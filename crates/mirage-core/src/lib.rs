@@ -10,6 +10,7 @@ pub mod flow;
 pub mod heuristics;
 pub mod libs;
 pub mod program;
+pub mod textgraph;
 pub mod types;
 
 pub use ctypes::{CType, DataModel, Field, FuncSig, Param, TypeDef, TypeKind, TypeLibrary};
@@ -28,6 +29,7 @@ pub use program::{
     CodeLine, CodeToken, DataSymbol, Decompilation, ExportInfo, ImportInfo, LocalVar,
     SourceLocation, StringInfo, TextEncoding, TokenKind, Xref, XrefKind, XrefTable,
 };
+pub use textgraph::{Branch, Ink, TextGraph, call_tree};
 pub use types::{
     Address, ArchKind, BinaryFormat, BinaryInfo, CallEdge, CallGraph, CallingConventionHint,
     FunctionInfo, FunctionOrigin, Instruction, SectionInfo, is_auto_name, sha256_hex,

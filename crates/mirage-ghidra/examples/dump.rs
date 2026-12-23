@@ -58,6 +58,29 @@ fn main() {
                     engine.source_location(f.address)
                 );
                 println!("{}", code.text());
+                if std::env::var_os("GRAPH").is_some() {
+                    let listing = engine.disassemble(f.address, 4096).unwrap();
+                    let flow = mirage_core::FlowGraph::build(&listing);
+                    let line = |i: &mirage_core::Instruction| {
+                        format!("{:x}  {:<6} {}", i.address, i.mnemonic, i.operands)
+                    };
+                    let texts: Vec<Vec<String>> = flow
+                        .blocks
+                        .iter()
+                        .map(|b| listing[b.instructions.clone()].iter().map(line).collect())
+                        .collect();
+                    let edges: Vec<_> = flow
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(n, b)| {
+                            b.successors.iter().map(move |&(to, kind)| (n, to, kind))
+                        })
+                        .collect();
+                    let start = Instant::now();
+                    let graph = mirage_core::TextGraph::draw(&texts, &edges);
+                    println!("{graph}// {} blocks in {:?}", texts.len(), start.elapsed());
+                }
                 for local in &code.locals {
                     println!("//   {} : {} [{}]", local.name, local.ty, local.storage);
                 }
