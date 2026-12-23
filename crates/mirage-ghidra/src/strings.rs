@@ -39,7 +39,6 @@ pub fn find(image: &Image, referenced: &BTreeSet<Address>) -> Vec<StringInfo> {
     for section in &image.info.sections {
         let is_debug = section.name.starts_with(".debug") || section.name.starts_with("__debug");
         if section.is_executable
-            || section.address == 0
             || is_debug
             || !section.is_readable
             || SKIPPED.contains(&section.name.as_str())

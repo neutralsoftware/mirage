@@ -617,22 +617,26 @@ impl Image {
                         | SectionKind::ReadOnlyDataWithRel
                         | SectionKind::ReadOnlyString
                 );
-            // Sections that are not loaded, such as debug information, have no address.
-            if address == 0 || size == 0 {
+            // Debug information is not loaded. Firmware may well be, at the address zero.
+            let is_loaded = match section.flags() {
+                object::SectionFlags::Elf { sh_flags, .. } => {
+                    sh_flags.contains(object::elf::SHF_ALLOC)
+                }
+                _ => address != 0,
+            };
+            if !is_loaded || size == 0 {
                 continue;
             }
+            if is_executable {
+                self.code.push(address..address.saturating_add(size));
+            }
+            if let Some((offset, len)) = section.file_range()
+                && let (Ok(start), Ok(len)) = (usize::try_from(offset), usize::try_from(len))
             {
-                if is_executable {
-                    self.code.push(address..address.saturating_add(size));
-                }
-                if let Some((offset, len)) = section.file_range()
-                    && let (Ok(start), Ok(len)) = (usize::try_from(offset), usize::try_from(len))
-                {
-                    self.mappings.push(Mapping {
-                        address: address..address.saturating_add(len as u64),
-                        file: start..start.saturating_add(len),
-                    });
-                }
+                self.mappings.push(Mapping {
+                    address: address..address.saturating_add(len as u64),
+                    file: start..start.saturating_add(len),
+                });
             }
             self.info.sections.push(SectionInfo {
                 name: section.name().unwrap_or("<unnamed>").to_string(),
