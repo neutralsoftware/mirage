@@ -493,16 +493,22 @@ impl Session {
         Ok(())
     }
 
-    /// Instructions that leave the function for good by jumping to another one.
+    /// Instructions that leave the function for good: jumps to another one, and a call at the very
+    /// end. What follows that call is someone else's code, so it must not be read as its own.
     fn tail_calls(&self, loaded: &Loaded, address: Address) -> Vec<Address> {
         let own = address..loaded.end_of(address);
         let mut reader = self.reader();
-        let jumps = loaded.xrefs.from_range(own.start, own.end).iter();
-        jumps
+        let leaves = loaded.xrefs.from_range(own.start, own.end);
+        let calls = leaves.iter().filter(|x| x.kind == XrefKind::Call);
+        let last = calls.map(|x| x.from).max();
+        let last = last.filter(|&at| reader.is_last(at, own.end));
+        leaves
+            .iter()
             .filter(|x| x.kind == XrefKind::Jump && !own.contains(&x.to))
             .filter(|x| loaded.functions.contains_key(&x.to))
             .filter(|x| reader.is_jump(x.from))
             .map(|x| x.from)
+            .chain(last)
             .collect()
     }
 

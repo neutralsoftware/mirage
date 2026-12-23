@@ -39,6 +39,29 @@ impl<'a> Reader<'a> {
             .is_ok_and(|instruction| matches!(instruction.flow(), Flow::Jump(_)))
     }
 
+    /// Whether nothing but padding comes between the call at `addr` and `end`.
+    pub fn is_last(&mut self, addr: u64, end: u64) -> bool {
+        let length = match self.lifter {
+            Some(lifter) => lifter.read(addr, &mut self.ops),
+            None => self.read(addr).ok().map(|i| i.bytes.len() as u64),
+        };
+        let Some(mut cursor) = length.map(|length| addr + length) else {
+            return false;
+        };
+        for _ in 0..MAX_PADDING_AFTER_RET {
+            if cursor >= end {
+                return true;
+            }
+            match self.read(cursor) {
+                Ok(next) if is_padding_instruction(&next.mnemonic, &next.operands) => {
+                    cursor = end_of(&next);
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn read(&mut self, addr: u64) -> CoreResult<Instruction> {
         let raw = self
             .program

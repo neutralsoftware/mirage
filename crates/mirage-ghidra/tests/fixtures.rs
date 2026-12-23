@@ -443,3 +443,12 @@ fn patches_change_the_code_and_the_saved_file() {
     assert!(engine.decompile(0x1000).unwrap().contains("0x2a"));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn code_ends_with_a_call_that_ends_the_function() {
+    let engine = load("shop-stripped.exe");
+    let code = engine.decompile(0x1_4000_1930).unwrap();
+    // The function after it starts with a check of this variable.
+    assert_contains(&code, &["has no image-section"]);
+    assert!(!code.contains("data_1400070d0"), "{code}");
+}
