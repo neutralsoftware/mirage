@@ -87,6 +87,8 @@ palette! {
     selection:      0x4A4457, 0xCDC5DA;
     row_selected:   0x25222B, 0xE9E4EF;
     row_related:    0x1E1C22, 0xF1EDF5;
+    row_current:    0x3A3223, 0xF5E8C8;
+    breakpoint:     0xE0705A, 0xC2422A;
     token_match:    0x3B3646, 0xDCD4E6;
 
     addr_color:     0x8C8796, 0x7A7584;

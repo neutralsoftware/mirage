@@ -5,6 +5,7 @@ use gpui::{
     prelude::*, px,
 };
 
+use super::debug::State;
 use super::text::key_cap;
 use super::{Divider, Pane, Side, View, Workspace, titlebar};
 use crate::art;
@@ -84,6 +85,17 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.run(Command::Palette, cx))),
                 )
                 .child(div().flex_1())
+                .child(self.title_button(
+                    "debug",
+                    match self.debug.state {
+                        State::Off => "Debug",
+                        State::Running => "Running",
+                        State::Stopped => "Stopped",
+                    },
+                    self.side == Side::Debug,
+                    Command::DebugPanel,
+                    cx,
+                ))
                 .child(self.title_button(
                     "ask",
                     if self.chat.is_busy() {

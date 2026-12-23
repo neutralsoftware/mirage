@@ -3346,6 +3346,7 @@ dependencies = [
  "embed-resource",
  "gpui",
  "mirage-core",
+ "mirage-debug",
  "mirage-ghidra",
  "mirage-mcp",
  "serde",

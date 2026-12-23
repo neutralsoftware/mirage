@@ -93,6 +93,7 @@ impl Workspace {
             .bg(theme::bg_sidebar());
         match self.side {
             Side::Chat => panel.child(self.render_chat(cx)),
+            Side::Debug => panel.child(self.render_debug(cx)),
             Side::Proposals => panel.child(self.render_proposals(cx)),
             _ => panel.child(self.render_details(cx)),
         }

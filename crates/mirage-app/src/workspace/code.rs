@@ -15,13 +15,15 @@ use crate::listing::{Kind, Row, Tint};
 use crate::project::NameKind;
 use crate::theme;
 
-const MENU: [Command; 9] = [
+const MENU: [Command; 11] = [
     Command::Follow,
     Command::References,
     Command::Rename,
     Command::Retype,
     Command::Comment,
     Command::Bookmark,
+    Command::Breakpoint,
+    Command::RunToCursor,
     Command::CopyName,
     Command::CopyAddress,
     Command::ToggleGraph,
@@ -187,6 +189,8 @@ impl Workspace {
         let row = &open.rows[n];
         let comment = self.comment(row.address);
         let mut line = Line::default();
+        let is_current = self.debug.current() == Some(row.address);
+        self.push_mark(&mut line, &[row.address], is_current);
         line.push(&format!("{:x}  ", row.address), theme::addr_color());
         if self.settings.show_bytes {
             line.push(
@@ -220,6 +224,9 @@ impl Workspace {
         let (address, pieces) = (row.address, open.clone());
         line.row(("row", n), cx, move |this, piece, event, _, cx| {
             this.pane = Pane::Listing;
+            if piece == Some(0) {
+                return this.toggle_breakpoint(address, cx);
+            }
             let operand = piece
                 .and_then(|p| p.checked_sub(first))
                 .and_then(|p| pieces.rows[n].operands.get(p));
@@ -244,6 +251,7 @@ impl Workspace {
         .min_w_full()
         .when(marked.contains(&address), |el| el.bg(theme::row_related()))
         .when(selected, |el| el.bg(theme::row_selected()))
+        .when(is_current, |el| el.bg(theme::row_current()))
         .when(row.is_label && n > 0, |el| {
             el.border_t_1().border_color(theme::border_subtle())
         })
@@ -259,6 +267,19 @@ impl Workspace {
             self.open_menu(event.position, items);
         } else if event.click_count == 2 {
             self.follow(cx);
+        }
+    }
+
+    /// The first piece of every line: a breakpoint, or where the program stands. A click here sets
+    /// a breakpoint.
+    fn push_mark(&self, line: &mut Line, addresses: &[u64], is_current: bool) {
+        let has_breakpoint = addresses
+            .iter()
+            .any(|address| self.debug.breakpoints.contains(address));
+        match (has_breakpoint, is_current) {
+            (true, _) => line.push("● ", theme::breakpoint()),
+            (false, true) => line.push("▶ ", theme::warn_fg()),
+            (false, false) => line.push("  ", theme::text_muted()),
         }
     }
 
@@ -334,6 +355,13 @@ impl Workspace {
     fn render_line(&self, open: &Rc<Open>, n: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let source = &open.function.code.lines[n];
         let mut line = Line::default();
+        let addresses = source.addresses();
+        let current = self.debug.current();
+        // The first instructions of a function belong to no line of C.
+        let is_current = current
+            .filter(|at| open.row_at(*at).is_some())
+            .is_some_and(|at| open.line_at(at).unwrap_or(0) == n);
+        self.push_mark(&mut line, &addresses, is_current);
         line.push(&format!("{:>4}  ", n + 1), theme::bytes_color());
         line.push(&" ".repeat(source.indent), theme::text_muted());
         for (at, token) in source.tokens.iter().enumerate() {
@@ -347,7 +375,6 @@ impl Workspace {
                 line.bold();
             }
         }
-        let addresses = source.addresses();
         // Comments of the instructions behind this line, shown once.
         for address in &addresses {
             let is_first = open.line_at(*address) == Some(n) && *address != open.function.address;
@@ -357,10 +384,17 @@ impl Workspace {
         }
         let selected = self.cursor.0 == n;
         let related = addresses.contains(&self.address);
+        let breakpoint = addresses.iter().copied().min();
         line.row(("line", n), cx, move |this, piece, event, _, cx| {
             this.pane = Pane::Code;
             match piece {
-                Some(piece) if piece >= 2 => this.set_cursor(n, piece - 2, true),
+                Some(0) => {
+                    if let Some(address) = breakpoint {
+                        this.toggle_breakpoint(address, cx);
+                    }
+                    return;
+                }
+                Some(piece) if piece >= 3 => this.set_cursor(n, piece - 3, true),
                 _ => {
                     this.set_cursor(n, 0, true);
                     this.selection = None;
@@ -374,6 +408,7 @@ impl Workspace {
         .min_w_full()
         .when(related, |el| el.bg(theme::row_related()))
         .when(selected, |el| el.bg(theme::row_selected()))
+        .when(is_current, |el| el.bg(theme::row_current()))
     }
 }
 

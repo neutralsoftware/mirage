@@ -8,6 +8,7 @@ license.workspace = true
 mirage-core.workspace = true
 mirage-ghidra.workspace = true
 mirage-mcp.workspace = true
+mirage-debug.workspace = true
 gpui.workspace = true
 anyhow.workspace = true
 serde.workspace = true

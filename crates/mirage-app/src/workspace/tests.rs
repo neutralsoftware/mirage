@@ -1,9 +1,10 @@
 //! Drives the whole window with the real engine: opens a small program, visits every view and edits.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use mirage_core::{EditKind, EditSource, NewEdit, ProjectDb};
+use mirage_debug::Reason;
 
 use super::*;
 
@@ -22,11 +23,19 @@ fn open(
     cx: &mut TestAppContext,
     name: &str,
 ) -> (gpui::Entity<Workspace>, PathBuf, VisualTestContext) {
+    open_copy(cx, name, &fixture("shop.elf"))
+}
+
+fn open_copy(
+    cx: &mut TestAppContext,
+    name: &str,
+    file: &Path,
+) -> (gpui::Entity<Workspace>, PathBuf, VisualTestContext) {
     let dir = crate::paths::data_dir().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let program = dir.join("shop.elf");
-    std::fs::copy(fixture("shop.elf"), &program).unwrap();
+    let program = dir.join(file.file_name().unwrap());
+    std::fs::copy(file, &program).unwrap();
     let mut engine: Box<dyn mirage_core::AnalysisEngine> =
         Box::new(mirage_ghidra::GhidraEngine::new());
     engine.use_signatures(&crate::paths::signatures());
@@ -324,4 +333,110 @@ fn questions_are_typed_next_to_the_code(cx: &mut TestAppContext) {
     });
     window.simulate_keystrokes("escape secondary-j n");
     window.run_until_parked();
+}
+
+/// An emulated board that is stopped when it goes out of scope.
+struct Board(std::process::Child);
+
+impl Drop for Board {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Lets the debugger work in real time until something has happened.
+fn wait_until(
+    view: &gpui::Entity<Workspace>,
+    window: &mut VisualTestContext,
+    is_done: impl Fn(&Workspace) -> bool,
+) {
+    for _ in 0..2000 {
+        window.executor().advance_clock(Duration::from_millis(20));
+        window.run_until_parked();
+        if view.read_with(window, |this, _| is_done(this)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("nothing happens");
+}
+
+#[gpui::test]
+fn debugs_an_emulated_board(cx: &mut TestAppContext) {
+    // The listener has to be gone before the emulator wants the port.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../mirage-debug/tests/fixtures/count-arm64.elf");
+    let board = std::process::Command::new("qemu-system-aarch64")
+        .args(["-M", "virt", "-cpu", "cortex-a57", "-S", "-display", "none"])
+        .args(["-monitor", "none", "-serial", "none"])
+        .args(["-gdb", &format!("tcp:127.0.0.1:{port}")])
+        .arg("-kernel")
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .spawn();
+    let Ok(board) = board else {
+        eprintln!("QEMU is not installed");
+        return;
+    };
+    let _board = Board(board);
+    let (view, _, mut window) = open_copy(cx, "debug", &file);
+    let window = &mut window;
+    let at = |name: &str, window: &mut VisualTestContext| {
+        view.read_with(window, |this, _| {
+            this.project.as_ref().unwrap().find(name).unwrap()
+        })
+    };
+    let (count, factorial) = (at("count", window), at("factorial", window));
+
+    // This computer cannot run it, so running it asks for a server.
+    window.simulate_keystrokes("f5");
+    window.simulate_input(&format!("localhost:{port}"));
+    window.simulate_keystrokes("enter");
+    wait_until(&view, window, |this| this.debug.current().is_some());
+
+    view.update(window, |this, cx| {
+        this.go_to(count, cx);
+        this.pane = Pane::Listing;
+        this.address = count;
+    });
+    window.simulate_keystrokes("b f5");
+    wait_until(&view, window, |this| this.debug.current() == Some(count));
+    view.read_with(window, |this, _| {
+        assert_eq!(this.side, Side::Debug);
+        assert_eq!(this.address, count);
+        assert_eq!(this.debug.stop.as_ref().unwrap().reason, Reason::Breakpoint);
+    });
+    // Into the call of `factorial`.
+    for _ in 0..30 {
+        let before = view.read_with(window, |this, _| this.debug.current().unwrap());
+        window.simulate_keystrokes("f11");
+        wait_until(&view, window, |this| {
+            this.debug.current().is_some_and(|now| now != before)
+        });
+        if view.read_with(window, |this, _| this.debug.current()) == Some(factorial) {
+            break;
+        }
+    }
+    wait_until(&view, window, |this| {
+        this.open.as_ref().unwrap().function.address == factorial
+    });
+    // Memory outside of the file, every row of the panel, and the end.
+    for y in (100..840).step_by(18) {
+        window.simulate_click(point(px(1200.), px(y as f32)), Modifiers::none());
+        window.run_until_parked();
+    }
+    view.update(window, |this, cx| {
+        this.dialog = None;
+        let sp = this.debug.stop.as_ref().unwrap().sp;
+        this.go_to_memory(sp, cx);
+    });
+    window.run_until_parked();
+    view.read_with(window, |this, _| assert_eq!(this.view, View::Hex));
+    window.simulate_keystrokes("shift-f5");
+    wait_until(&view, window, |this| !this.debug.is_active());
 }

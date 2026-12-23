@@ -124,9 +124,7 @@ impl Workspace {
                         .text_color(theme::text_secondary())
                         .text_center()
                         .child(match self.start.search.is_empty() {
-                            true => {
-                                "Drop a program here to begin. Mirage reads it and never runs it."
-                            }
+                            true => "Drop a program here to begin. Opening it does not run it.",
                             false => "No project matches. Press Enter to browse.",
                         }),
                 )

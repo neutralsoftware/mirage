@@ -4,6 +4,7 @@ mod calls;
 mod chat;
 mod chrome;
 mod code;
+mod debug;
 mod dialog;
 mod graph;
 mod hex;
@@ -118,6 +119,7 @@ pub enum Side {
     Details,
     Proposals,
     Chat,
+    Debug,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +214,7 @@ pub struct Workspace {
     status: Option<(String, Instant)>,
     prefix: String,
     chat: chat::Chat,
+    debug: debug::Debug,
     exporting: Option<(usize, usize)>,
 }
 
@@ -270,6 +273,7 @@ impl Workspace {
             status: None,
             prefix: String::new(),
             chat: chat::Chat::default(),
+            debug: debug::Debug::default(),
             exporting: None,
         };
         crate::command::set_vim(this.settings.vim);
@@ -372,7 +376,7 @@ impl Workspace {
                     project.program.edits = edits;
                     if new > 0 {
                         // The conversation says so itself.
-                        if this.side != Side::Chat {
+                        if !matches!(this.side, Side::Chat | Side::Debug) {
                             this.side = Side::Proposals;
                         }
                         this.say(format!(
@@ -533,6 +537,7 @@ impl Workspace {
         self.exporting = None;
         self.menu = None;
         self.start = start::Start::default();
+        self.debug = debug::Debug::default();
         self.chat = chat::Chat::new(Default::default(), self.chat.status);
     }
 
@@ -566,7 +571,7 @@ impl Workspace {
             },
         );
         self.side = match project.program.edits.proposals.is_empty() {
-            _ if self.side == Side::Chat => Side::Chat,
+            _ if matches!(self.side, Side::Chat | Side::Debug) => self.side,
             false => Side::Proposals,
             true if self.side == Side::Proposals => Side::Details,
             true => self.side,
@@ -579,6 +584,7 @@ impl Workspace {
         self.sidebar = Sidebar::default();
         self.tables = Tables::default();
         self.hex = Hex::default();
+        self.restore_debug(cx);
         self.pane = Pane::Functions;
         self.view = if start.is_some() {
             View::Code
@@ -860,6 +866,8 @@ impl Workspace {
             return;
         }
         if let Some(row) = open.row_at(self.address) {
+            // Return addresses and the like may point into the middle of an instruction.
+            self.address = open.rows[row].address;
             self.listing_scroll
                 .scroll_to_item(row, ScrollStrategy::Center);
         }
@@ -1091,6 +1099,8 @@ impl Workspace {
             CopyCode | CopyListing | CopyGraph | Refresh | Retype | ExportListing | ToggleGraph => {
                 self.open.is_some()
             }
+            DebugRun | DebugAttach | DebugConnect | DebugPanel | Breakpoint | StepOver
+            | StepInto | StepOut | RunToCursor | Pause | StopDebugging => self.can_debug(command),
             _ => self.project.is_some(),
         }
     }
@@ -1158,6 +1168,17 @@ impl Workspace {
                 }
             }
             Command::Ask => self.toggle_chat(cx),
+            Command::DebugRun
+            | Command::DebugAttach
+            | Command::DebugConnect
+            | Command::DebugPanel
+            | Command::Breakpoint
+            | Command::StepOver
+            | Command::StepInto
+            | Command::StepOut
+            | Command::RunToCursor
+            | Command::Pause
+            | Command::StopDebugging => self.run_debug(command, cx),
             Command::CopyAddress => self.copy(format!("{:#x}", self.subject()), "the address", cx),
             Command::CopyName => {
                 if let Some(project) = &self.project {
@@ -1507,7 +1528,7 @@ impl Workspace {
                 let bytes = by.clamp(-0x1000_0000, 0x1000_0000) as i64 * 16;
                 let address = self.address.saturating_add_signed(bytes);
                 if let Some(project) = &self.project
-                    && project.section(address).is_some()
+                    && self.hex.has(address, project)
                 {
                     self.address = address;
                     self.hex.reveal(address, project);

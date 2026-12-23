@@ -207,6 +207,13 @@ impl WorkerHandle {
         self.run(move |worker| worker.engine.read_bytes(address, len).map_err(text))
     }
 
+    /// The instructions from an address on, as far as they can be decoded.
+    pub fn decode(&self, address: Address, count: usize) -> Vec<Instruction> {
+        let decoded: Result<_, String> =
+            self.run(move |worker| worker.engine.disassemble(address, count).map_err(text));
+        decoded.unwrap_or_default()
+    }
+
     /// Saves an edit made by the user. An empty value removes what was there.
     pub fn edit(
         &self,

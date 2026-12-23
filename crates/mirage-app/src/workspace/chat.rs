@@ -158,7 +158,7 @@ fn describe(tool: &str, arguments: &Value, project: &Project) -> (String, Option
     let given = |key: &str| arguments[key].as_str().unwrap_or_default().to_string();
     let address = arguments["addr"].as_u64().or_else(|| {
         let text = arguments["addr"].as_str()?;
-        let digits = text.strip_prefix("0x").map(|hex| parse_address(hex));
+        let digits = text.strip_prefix("0x").map(parse_address);
         digits.unwrap_or_else(|| text.parse().ok().or_else(|| project.find(text)))
     });
     let place = address.map(|a| project.label(a)).unwrap_or_default();

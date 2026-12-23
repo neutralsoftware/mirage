@@ -8,6 +8,8 @@ use mirage_core::{Address, EditKind, Xref};
 use super::Workspace;
 use super::processor::Chooser;
 use super::text::{caption, key_cap};
+use mirage_debug::Start;
+
 use crate::agent::{Provider, Status};
 use crate::command::ENTRIES;
 use crate::input::Input;
@@ -25,6 +27,13 @@ pub enum Prompt {
     Comment(Address),
     Declare,
     Model,
+    /// The arguments of the program.
+    Run,
+    /// The number of a process.
+    Attach,
+    /// `host:port` of a debug server.
+    Connect,
+    Register(String),
 }
 
 pub enum Dialog {
@@ -167,6 +176,40 @@ impl Workspace {
                 self.save_settings();
                 self.dialog = Some(Dialog::Settings { index: 5 });
                 return;
+            }
+            Prompt::Run => {
+                self.dialog = None;
+                self.debug.arguments = value.clone();
+                let arguments = mirage_debug::split_arguments(&value);
+                return self.start_debugging(Start::Launch { arguments }, cx);
+            }
+            Prompt::Attach => {
+                return match value.parse() {
+                    Ok(process) => {
+                        self.dialog = None;
+                        self.start_debugging(Start::Attach { process }, cx);
+                    }
+                    Err(_) => refuse(self, "Type the number of the process"),
+                };
+            }
+            Prompt::Connect if value.is_empty() => {
+                return refuse(
+                    self,
+                    "Type where the server listens, such as localhost:1234",
+                );
+            }
+            Prompt::Connect => {
+                self.dialog = None;
+                return self.start_debugging(Start::Connect { address: value }, cx);
+            }
+            Prompt::Register(name) => {
+                return match parse_number(&value) {
+                    Some(number) => {
+                        self.dialog = None;
+                        self.set_register(name, number);
+                    }
+                    None => refuse(self, "Type a number such as 42 or 0x2a"),
+                };
             }
             Prompt::Rename(address) if is_name(&value) => {
                 (address, EditKind::Rename, String::new())
@@ -326,6 +369,42 @@ impl Workspace {
                 "Structures, unions, enums, typedefs and prototypes.".into(),
                 "struct Point { int x; int y; };",
             ),
+            Prompt::Run => {
+                let file = self.project.as_ref().map(|p| p.file_name());
+                let system = match cfg!(target_os = "macos") {
+                    true => " macOS may ask for your password first.",
+                    false => "",
+                };
+                (
+                    format!("Run {}", file.unwrap_or_default()),
+                    format!(
+                        "This really runs the program on this computer. Only do that if you \
+                         trust it.{system}"
+                    ),
+                    "arguments, if it takes any",
+                )
+            }
+            Prompt::Attach => (
+                "Attach to a running program".into(),
+                "It stops until you continue, and goes on when you stop debugging.".into(),
+                "process number",
+            ),
+            Prompt::Connect => {
+                let info = self.project.as_ref().map(|p| &p.program.info);
+                let cannot = info.and_then(|info| mirage_debug::can_run(info).err());
+                (
+                    "Connect to a debug server".into(),
+                    cannot.unwrap_or_else(|| {
+                        "gdbserver, lldb-server, QEMU with -s, OpenOCD and others.".into()
+                    }),
+                    "localhost:1234",
+                )
+            }
+            Prompt::Register(name) => (
+                format!("Change {name}"),
+                "The program goes on with the new value.".into(),
+                "0x2a",
+            ),
             Prompt::Model => (
                 format!("Model for {provider}"),
                 "Leave empty for the default.".into(),
@@ -390,7 +469,12 @@ impl Workspace {
                             .text_color(theme::accent_ink())
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.86))
-                            .child("Done")
+                            .child(match prompt {
+                                Prompt::Run => "Run",
+                                Prompt::Attach => "Attach",
+                                Prompt::Connect => "Connect",
+                                _ => "Done",
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.submit(cx);
                                 cx.notify();
@@ -617,17 +701,36 @@ impl Workspace {
                             .child(group("Analyze"))
                             .child(group("File")),
                     )
-                    .child(column().child(group("View")).child(group("Help")).when(
-                        self.settings.vim,
-                        |el| {
-                            el.child(caption("VIM").mb_1()).children(
-                                vim.map(|(title, keys)| line(title.into(), vec![keys.into()])),
-                            )
-                        },
-                    )),
+                    .child(
+                        column()
+                            .child(group("Debug"))
+                            .child(group("View"))
+                            .child(group("Help"))
+                            .when(self.settings.vim, |el| {
+                                el.child(caption("VIM").mb_1()).children(
+                                    vim.map(|(title, keys)| line(title.into(), vec![keys.into()])),
+                                )
+                            }),
+                    ),
             )
             .into_any_element()
     }
+}
+
+fn parse_number(text: &str) -> Option<u128> {
+    let (text, is_negative) = match text.strip_prefix('-') {
+        Some(rest) => (rest, true),
+        None => (text, false),
+    };
+    let number = match text.strip_prefix("0x") {
+        Some(digits) => u128::from_str_radix(digits, 16).ok()?,
+        None => text.parse().ok()?,
+    };
+    Some(if is_negative {
+        number.wrapping_neg()
+    } else {
+        number
+    })
 }
 
 fn heading(text: impl Into<SharedString>) -> gpui::Div {
