@@ -3343,6 +3343,7 @@ name = "mirage-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui",
  "mirage-core",
  "mirage-ghidra",

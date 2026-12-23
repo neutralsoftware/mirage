@@ -1,0 +1,34 @@
+# Tests and packages Mirage on macOS and Windows. Starts by hand or with a version tag.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            package: bash packaging/package.sh
+            artifact: site/Mirage-macOS.zip
+          - os: windows-latest
+            package: ./packaging/package.ps1
+            artifact: target/Mirage-Windows.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --workspace --locked
+      - run: ${{ matrix.package }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mirage-${{ matrix.os }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
