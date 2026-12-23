@@ -1,0 +1,10 @@
+[package]
+name = "mirage-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mirage-core.workspace = true
+# `gpui` (declared in workspace dependencies as 0.3.0) will be wired in Milestone 4.
+# UI modules must never depend directly on `ghidra-decompiler`.
