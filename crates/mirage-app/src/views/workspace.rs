@@ -915,14 +915,14 @@ impl MirageWorkspace {
         let pending_count = self.pending_proposals.len();
 
         div()
-            .h(px(44.0))
+            .h(px(42.0))
             .w_full()
             .flex_none()
             .bg(theme::BG_SIDEBAR)
             .border_b_1()
             .border_color(theme::BORDER_SUBTLE)
             .pl(if cfg!(target_os = "macos") {
-                px(78.0)
+                px(88.0)
             } else {
                 px(16.0)
             })
@@ -938,6 +938,7 @@ impl MirageWorkspace {
                     .items_center()
                     .gap_2()
                     .min_w_0()
+                    .child(theme::logo(25.))
                     .child(
                         div()
                             .text_sm()
@@ -1087,62 +1088,145 @@ impl MirageWorkspace {
             )
     }
 
+    pub fn focus_functions(&mut self) {
+        self.tools.instruction_mode = false;
+        self.input_focus = InputFocus::Workspace;
+    }
+    fn sample(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let source = std::env::current_exe()?.with_file_name("../Resources/series.bin");
+                    let dir = PathBuf::from(
+                        std::env::var_os("HOME")
+                            .ok_or_else(|| std::io::Error::other("Missing home directory"))?,
+                    )
+                    .join("Library/Application Support/Mirage/Examples");
+                    std::fs::create_dir_all(&dir)?;
+                    let dest = dir.join("series");
+                    if !dest.exists() {
+                        std::fs::copy(source, &dest)?;
+                    }
+                    Ok::<_, std::io::Error>(dest)
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| match result {
+                Ok(path) => v.open_binary_path(path, cx),
+                Err(e) => v.error(e.to_string(), cx),
+            });
+        })
+        .detach()
+    }
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let packaged = std::env::current_exe()
+            .ok()
+            .is_some_and(|p| p.ends_with("Contents/MacOS/Mirage"));
+        let vim = self.tools.settings.vim;
         div()
             .flex_1()
             .size_full()
-            .bg(theme::BG_APP)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_4()
+            .gap_3()
+            .child(theme::logo(86.))
             .child(
                 div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::TEXT_PRIMARY)
+                    .mt_2()
+                    .text_size(px(36.))
+                    .font_weight(FontWeight::BOLD)
                     .child("Mirage"),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(theme::TEXT_SECONDARY)
-                    .child("Open a Mach-O, ELF or PE file to inspect its code."),
-            )
-            .child(
-                div()
-                    .id("empty-open-btn")
-                    .mt_2()
-                    .px_4()
-                    .py_2()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .bg(theme::BG_ACTIVE_PILL)
-                    .border_1()
-                    .border_color(theme::BORDER_ACCENT)
-                    .hover(|s| s.bg(theme::ACCENT_SOFT))
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::TEXT_PRIMARY)
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.open_binary_dialog(cx);
-                    }))
-                    .child("Open Binary  (⌘O)"),
+                    .child("Inspect a Mach-O, ELF or PE binary without running it."),
             )
             .child(
                 div()
                     .mt_4()
                     .flex()
-                    .items_center()
-                    .gap_4()
-                    .text_xs()
-                    .text_color(theme::TEXT_MUTED)
-                    .child("⌘K Command Palette")
-                    .child("/ Filter Functions")
-                    .child("⌘J Proposals Drawer")
-                    .child("Space ff  Files")
-                    .child("Space rr  Rename"),
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("open")
+                            .px_4()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(theme::BLUE)
+                            .hover(|s| s.bg(gpui::rgb(0x2479EA)))
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Open binary     ⌘O")
+                            .on_click(cx.listener(|v, _, _, cx| v.open_binary_dialog(cx))),
+                    )
+                    .when(packaged, |el| {
+                        el.child(
+                            div()
+                                .id("example")
+                                .px_4()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(theme::BG_ELEVATED)
+                                .hover(|s| s.bg(theme::BG_HOVER))
+                                .text_sm()
+                                .child("Explore sample   →")
+                                .on_click(cx.listener(|v, _, _, cx| v.sample(cx))),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .mt_5()
+                    .w(px(340.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(theme::BORDER_SUBTLE)
+                    .pt_4()
+                    .children(
+                        [
+                            (
+                                "Find files",
+                                if vim { "Space  f  f" } else { "Files" },
+                                tools::Panel::Files,
+                            ),
+                            ("Keyboard shortcuts", "?", tools::Panel::Help),
+                            ("Settings and AI models", "⌘ ,", tools::Panel::Settings),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (label, key, p))| {
+                            div()
+                                .id(("start", i))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .cursor_pointer()
+                                .text_sm()
+                                .text_color(theme::TEXT_SECONDARY)
+                                .hover(|s| s.text_color(theme::ACCENT))
+                                .child(label)
+                                .child(
+                                    div()
+                                        .rounded_sm()
+                                        .bg(theme::BG_ELEVATED)
+                                        .px_2()
+                                        .py_0p5()
+                                        .font_family(theme::FONT_MONO)
+                                        .text_xs()
+                                        .text_color(theme::ACCENT)
+                                        .child(key),
+                                )
+                                .on_click(cx.listener(move |v, _, _, cx| v.panel(p, cx)))
+                        }),
+                    ),
             )
     }
 }
@@ -1164,7 +1248,7 @@ impl Render for MirageWorkspace {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(self.render_top_bar(cx))
-            .child(self.toolbar(cx))
+            .when(has_binary, |el| el.child(self.toolbar(cx)))
             .child(
                 div()
                     .flex_1()

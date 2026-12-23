@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mirage — Native static analysis for macOS</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--accent:#65b5ff;--line:#253951;--paper:#0b1421}
+body{margin:0;color:#f5faff;background:radial-gradient(ellipse at 75% 30%,#081f3d,transparent 58%),#040a13;font:16px "Helvetica Neue",Arial,sans-serif}
+main{width:min(92%,1220px);margin:auto;padding-bottom:5vw}
+header,nav,.brand,.bar,footer{display:flex;align-items:center;justify-content:space-between}
+header{height:88px}
+.brand{font-size:clamp(23px,3vw,38px);font-weight:700;letter-spacing:-.022em;gap:.32em}
+svg{width:1.9em;fill:var(--accent)}
+nav{gap:2.4em}
+button,a{font:inherit;color:inherit;cursor:pointer;background:none;border:0;text-decoration:none;padding:0}
+button:hover{color:var(--accent)}
+.hero{padding:clamp(54px,5vw,86px) 0 clamp(58px,6.6vw,104px)}
+h1{font-size:clamp(46px,7.6vw,99px);line-height:1.01;letter-spacing:-.022em;margin:0;font-weight:700}
+em{font-style:normal;color:var(--accent)}
+p{font-size:clamp(18px,2.1vw,27px);line-height:1.32;color:#b9cce3;letter-spacing:-.017em;margin:25px 0 34px}
+a{display:inline-block;background:linear-gradient(120deg,#499fff,#8ecfff);color:#041125;font-weight:650;font-size:clamp(17px,1.7vw,22px);padding:.76em 1.4em;border-radius:8px;box-shadow:inset 0 0 0 1px #ffffff38}
+a:hover{filter:brightness(1.12)}
+canvas{position:absolute;top:66px;left:0;width:100%;height:clamp(510px,49vw,705px);z-index:-1;mask-image:linear-gradient(110deg,transparent 36%,#000 69%)}
+.preview{border:1px solid #4277ad;border-radius:14px;overflow:hidden;background:var(--paper);box-shadow:0 12px 70px #061b37;font-size:clamp(12px,1.15vw,16px)}
+.bar,footer{background:linear-gradient(110deg,#142740,#0d192b);padding:1em 1.25em;gap:1.6em}
+.bar b{margin-right:auto}.bar span{color:#b9cee7}
+i{display:inline-block;background:#ff635e;width:.94em;height:.94em;border-radius:100%;box-shadow:1.5em 0 #ffc246,3em 0 #45cd65;margin-right:3em}
+.grid{display:grid;grid-template-columns:23% 38% 39%;border-block:1px solid var(--line)}
+article{min-width:0;overflow:hidden}article+article{border-left:1px solid var(--line)}
+h3{margin:0;font-size:1em;border-bottom:1px solid var(--line);padding:.85em 1.1em;font-weight:550}
+pre,code,footer{font: .97em/1.76 Menlo,monospace}
+pre{margin:1em 1.1em;color:#e3f0ff}
+pre b{font-weight:400;color:#80aeff}pre span,footer{color:#91aac9}
+strong{font-weight:400;color:#8fd7ff}mark{color:#ffcb84;background:none}u{color:#a7e2ac;text-decoration:none}
+aside{padding:.75em}code{display:block;padding:.21em .7em;border-radius:5px;white-space:nowrap}code:first-child{background:#17467e}code:before{content:'ƒ';color:#75bcff;margin-right:1em}
+footer{padding:.5em 1em;font-size:.88em}
+dialog{background:#101d32;border:1px solid #335c84;border-radius:16px;color:#fafaff;max-width:min(550px,92vw);padding:28px;line-height:1.6}
+dialog::backdrop{background:#030912cc}dialog button{float:right;font-size:24px}h2{margin:0 0 22px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:10px}dt{font:15px/1.6 Menlo,monospace;color:var(--accent)}dd{margin:0}
+@media(max-width:760px){header{height:64px}nav{gap:16px;font-size:13px}h1{font-size:10.7vw}.hero{padding:14vw 0 29vw}p{font-size:4.2vw}canvas{top:26vw;height:99vw;mask-image:linear-gradient(160deg,transparent 40%,black 75%)}.grid{grid-template-columns:1fr}article:first-child,.bar span{display:none}article+article{border:0;border-bottom:1px solid var(--line)}.bar{gap:1em}pre{font-size:clamp(10px,2.9vw,14px)}footer{font-size:10px}.brand{font-size:5.5vw}nav button:first-child{font-size:0}nav button:first-child:after{content:"Shortcuts";font-size:13px}}
+</style>
+<canvas aria-hidden="true"></canvas>
+<main>
+<header><div class="brand"><svg viewBox="0 0 80 38" aria-hidden="true"><path d="M0 37 27 1l27 36H39L27 20 15 37ZM40 13 51 1l28 36H64L51 20l-4 4Z"/></svg>Mirage</div>
+<nav><button onclick="document.querySelector('#keys').showModal()">Keyboard shortcuts</button><button onclick="document.querySelector('#guide').showModal()">User guide</button></nav></header>
+<section class="hero"><h1>Read the binary.<br><em>See the logic.</em></h1>
+<p>Native disassembly and decompiled C,<br>side by side on macOS.</p>
+<a href="Mirage-macOS.zip" download>Download for Mac</a></section>
+<section class="preview" aria-label="Illustrative Mirage workspace">
+<div class="bar"><i></i><b>Mirage　 /　 sample　 /　 _main</b><span>Mach-O　·　Arm64</span><span>Proposals (0)　 ⌘K</span></div>
+<div class="grid">
+<article><h3>Functions</h3><aside><code>_main</code><code>_parse_args</code><code>_load_file</code><code>_analyze_buffer</code><code>_find_pattern</code><code>_print_result</code><code>_format_hex</code><code>_error_exit</code><code>_cleanup</code><code>_map_file</code></aside></article>
+<article><h3>Disassembly</h3><pre><b>_main:</b>
+<span>0x1000037d0</span>   <b>stp</b>   x29, x30, [sp, <mark>#-32</mark>]!
+<span>0x1000037d4</span>   <b>mov</b>   x29, sp
+<span>0x1000037d8</span>   <b>str</b>   x19, [sp, <mark>#16</mark>]
+<span>0x1000037dc</span>   <b>mov</b>   x19, x1
+<span>0x1000037e0</span>   <b>cmp</b>   w0, <mark>#2</mark>
+<span>0x1000037e4</span>   <b>b.ge</b>  <mark>0x100003800</mark>
+<span>0x1000037e8</span>   <b>adrp</b>  x0, <mark>0x100007000</mark>
+<span>0x1000037ec</span>   <b>add</b>   x0, x0, <mark>#0x28</mark>
+<span>0x1000037f0</span>   <b>bl</b>    <strong>_puts</strong>
+<span>0x1000037f4</span>   <b>mov</b>   w0, <mark>#0</mark>
+<span>0x1000037f8</span>   <b>b</b>     <mark>0x100003830</mark>
+<span>0x1000037fc</span>   <b>nop</b>
+<span>0x100003800</span>   <b>bl</b>    <strong>_parse_args</strong></pre></article>
+<article><h3>Decompiled C</h3><pre><strong>int</strong> <u>main</u>(<strong>int</strong> argc, <strong>char</strong> **argv)
+{
+    <b>if</b> (argc &lt; <mark>2</mark>) {
+        <u>puts</u>(<mark>"usage: sample &lt;file&gt;"</mark>);
+        <b>return</b> <mark>0</mark>;
+    }
+
+    <strong>struct</strong> args a = <u>parse_args</u>(argc, argv);
+    <strong>void</strong> *buf = <u>load_file</u>(a.path, &amp;a.size);
+    <strong>int</strong> rc = <u>analyze_buffer</u>(buf, a.size);
+    <u>print_result</u>(rc);
+    <u>cleanup</u>(buf);
+    <b>return</b> rc;
+}</pre></article>
+</div><footer>NORMAL　·　Functions <span>10 functions　　Arm64</span></footer>
+</section>
+</main>
+<dialog id="keys"><button aria-label="Close" onclick="this.parentNode.close()">×</button><h2>Keyboard shortcuts</h2><dl>
+<dt>Space ff</dt><dd>Search files</dd><dt>Space rr</dt><dd>Rename function</dd><dt>Space aa</dt><dd>Ask AI</dd><dt>Space fs</dt><dd>Search strings</dd><dt>Space fg</dt><dd>Find instruction</dd><dt>h / l</dt><dd>Functions / instructions</dd><dt>j / k</dt><dd>Next / previous</dd><dt>gg / G</dt><dd>First / last</dd><dt>X</dt><dd>Cross-references</dd><dt>⌘K</dt><dd>Jump or run a command</dd><dt>⌘,</dt><dd>Settings and Vim mode</dd></dl></dialog>
+<dialog id="guide"><button aria-label="Close" onclick="this.parentNode.close()">×</button><h2>User guide</h2>
+<b>Install on Apple silicon</b><p style="font:inherit;margin:8px 0 20px">Extract the archive and move Mirage to Applications. This local build is ad hoc signed and has not been notarized by Apple.</p>
+<b>Inspect a file</b><p style="font:inherit;margin:8px 0 20px">Press ⌘O to open a Mach-O, ELF or PE binary. Select a function, press Tab to change the layout, or X to explore its calls. Edits are saved to a separate SQLite database.</p>
+<b>Review AI suggestions</b><p style="font:inherit;margin:8px 0 0">Install and sign in to the Codex, Antigravity or Claude CLI. Choose the provider and optional model ID in Settings. Ask AI sends your prompt and the selected pseudocode to that provider. Review the proposed comment with ⌘J.</p></dialog>
+<script>
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d')
+function draw(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,r=Math.min(devicePixelRatio,2)
+ canvas.width=w*r;canvas.height=h*r;ctx.scale(r,r)
+ function point(x,z){
+  const y=.88-.76*x+.66*z+.06*Math.sin(10*x+6*z)+.045*Math.sin(x*21-z*12)+.025*Math.cos(32*x+4*z)
+  return [x*w,h*y]
+ }
+ for(let i=0;i<91;i++){
+  const z=i/90
+  ctx.beginPath()
+  for(let j=0;j<=120;j++)ctx.lineTo(...point(j/120,z))
+  ctx.lineTo(w,h*2);ctx.lineTo(0,h*2);ctx.closePath()
+  ctx.fillStyle='#061329';ctx.fill()
+  ctx.lineWidth=.85;ctx.strokeStyle='rgba(90,172,255,'+(.45+.35*Math.cos(z*10))+')';ctx.stroke()
+  ctx.beginPath()
+  for(let j=0;j<120;j++){
+   const x=j/120-.12*z+.12
+   ctx.moveTo(...point(x,z));ctx.lineTo(...point(x-.12/90,z+1/90))
+  }
+  ctx.strokeStyle='#4e99ff88';ctx.stroke()
+ }
+}
+draw();addEventListener('resize',draw)
+</script>
+</html>

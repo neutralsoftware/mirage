@@ -581,7 +581,7 @@ impl MirageWorkspace {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(32.))
+            .h(px(36.))
             .px_2()
             .gap_1()
             .bg(theme::BG_SIDEBAR)
@@ -596,7 +596,7 @@ impl MirageWorkspace {
             ("Xrefs", Refs),
             ("Strings", Strings),
             ("Sections", Sections),
-            ("★", Marks),
+            ("★  Marks", Marks),
             ("Find", Find),
             ("Rename", Rename),
             ("Comment", Comment),
@@ -606,7 +606,7 @@ impl MirageWorkspace {
                 if self.tools.busy {
                     "Thinking…"
                 } else {
-                    "Ask AI"
+                    "✦  Ask AI"
                 },
                 Ask,
             ),
@@ -619,6 +619,20 @@ impl MirageWorkspace {
         .into_iter()
         .enumerate()
         {
+            if self.binary_info.is_none() && !matches!(i, 2 | 17 | 18) {
+                continue;
+            }
+            if matches!(i, 4 | 9 | 12 | 14 | 17) {
+                bar = bar.child(
+                    div()
+                        .flex_none()
+                        .mx_1()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .bg(theme::BORDER_SUBTLE),
+                )
+            }
+            let active = matches!((i, self.tools.split), (14, 3) | (15, 4) | (12, 1 | 2));
             bar = bar.child(
                 div()
                     .id(("tool", i))
@@ -627,8 +641,15 @@ impl MirageWorkspace {
                     .py_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .text_color(if p == Ask {
-                        theme::ACCENT
+                    .bg(if p == Ask {
+                        theme::BLUE
+                    } else if active {
+                        theme::BG_ACTIVE_PILL
+                    } else {
+                        theme::BG_SIDEBAR
+                    })
+                    .text_color(if p == Ask || active {
+                        theme::TEXT_PRIMARY
                     } else {
                         theme::TEXT_SECONDARY
                     })

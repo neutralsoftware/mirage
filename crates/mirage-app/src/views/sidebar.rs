@@ -17,7 +17,7 @@ pub fn render_sidebar(
     };
 
     div()
-        .w(px(268.0))
+        .w(px(238.0))
         .h_full()
         .flex_none()
         .flex()
@@ -155,7 +155,7 @@ pub fn render_sidebar(
                                     div()
                                         .id(("fn-row", list_ix))
                                         .w_full()
-                                        .h(px(44.0))
+                                        .h(px(39.0))
                                         .px_2p5()
                                         .rounded_lg()
                                         .flex()
@@ -175,7 +175,7 @@ pub fn render_sidebar(
                                             }
                                         })
                                         .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                            this.select_function(addr, cx);
+                                            this.focus_functions();this.select_function(addr, cx);
                                         }))
                                         .child(
                                             div()
@@ -191,7 +191,7 @@ pub fn render_sidebar(
                                                         .gap_1p5()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .when(is_renamed, |el| {
+                                                        .child(div().text_color(theme::ACCENT).text_xs().child("ƒ")).when(is_renamed, |el| {
                                                             el.child(
                                                                 div()
                                                                     .size(px(6.0))
@@ -242,7 +242,7 @@ pub fn render_sidebar(
                                                 .font_family(theme::FONT_MONO)
                                                 .text_xs()
                                                 .text_color(theme::ADDR_COLOR)
-                                                .child(addr_text),
+                                                .ml_3().child(addr_text),
                                         ),
                                 );
                             }

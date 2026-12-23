@@ -5,3 +5,5 @@
 *.sqlite-shm
 .DS_Store
 *.exe
+
+/site/Mirage-macOS.zip
