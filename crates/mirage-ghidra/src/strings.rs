@@ -6,6 +6,7 @@ use mirage_core::{Address, StringInfo, TextEncoding};
 
 use crate::image::Image;
 
+const PACKED: usize = 256;
 const SHORTEST: usize = 4;
 const LONGEST: usize = 4096;
 
@@ -56,15 +57,8 @@ pub fn find(image: &Image, referenced: &BTreeSet<Address>) -> Vec<StringInfo> {
     out.retain(|s| {
         s.text.len() >= SHORTEST || {
             let size = image.pointer_size() as u64;
-            let bytes = image.slice(s.address - s.address % size);
-            !bytes.first_chunk::<8>().is_some_and(|b| {
-                let value = u64::from_le_bytes(*b);
-                image.is_mapped(if size == 4 {
-                    value & 0xffff_ffff
-                } else {
-                    value
-                })
-            })
+            let word = image.number(s.address - s.address % size, size as usize);
+            !word.is_some_and(|value| image.is_mapped(value))
         }
     });
     out.sort_by_key(|s| s.address);
@@ -86,9 +80,15 @@ fn narrow(base: Address, data: &[u8], referenced: &BTreeSet<Address>, out: &mut 
         }
         let end = at + len;
         let terminated = data.get(end) == Some(&0);
+        // Short ones end where their zero is. References into the middle mean a shared ending,
+        // while Go and Rust pack all of their text into one long run.
+        let is_start = referenced.contains(&(base + at as u64));
+        let is_packed = len > PACKED || !terminated;
         let mut cuts: Vec<usize> = referenced
             .range(base + at as u64 + 1..base + end as u64)
             .map(|&address| (address - base) as usize)
+            // The byte of a number right before a text can look like its first letter.
+            .filter(|cut| is_packed || (!is_start && cut - at < SHORTEST))
             .filter(|&cut| std::str::from_utf8(&data[at..cut]).is_ok())
             .collect();
         cuts.push(end);
@@ -171,17 +171,19 @@ mod tests {
 
     #[test]
     fn splits_packed_literals_at_references() {
-        let mut out = Vec::new();
-        let referenced = BTreeSet::from([0x100, 0x107]);
-        narrow(
-            0x100,
-            b"warningfailure\0\x01\x02ok\0",
-            &referenced,
-            &mut out,
-        );
-        let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["warning", "failure"]);
-        assert_eq!(out[1].size, 8);
+        let split = |tail: &str| {
+            let data = format!("warningfailure{tail}\0\u{1}\u{2}ok\0");
+            let mut out = Vec::new();
+            let referenced = BTreeSet::from([0x100, 0x107]);
+            narrow(0x100, data.as_bytes(), &referenced, &mut out);
+            out
+        };
+        let packed = split(&"!".repeat(PACKED));
+        assert_eq!(packed[0].text, "warning");
+        assert!(packed[1].text.starts_with("failure!"));
+        assert_eq!(packed[1].size, 8 + PACKED as u64);
+        // A short text that something points into is still one text.
+        assert_eq!(split("")[0].text, "warningfailure");
     }
 
     #[test]

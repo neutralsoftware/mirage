@@ -1,4 +1,6 @@
 //! Prints what the engine finds: `dump <binary> [function...]`.
+//!
+//! `STRINGS=1` prints the strings instead, `LISTING=1` adds the instructions with their references and `GRAPH=1` draws the flow graph.
 
 use std::path::Path;
 use std::time::Instant;
@@ -11,6 +13,12 @@ fn main() {
     let path = args.next().expect("usage: dump <binary> [function...]");
     let wanted: Vec<String> = args.collect();
     let mut engine = GhidraEngine::new();
+    if path == "processors" {
+        for p in engine.processors() {
+            println!("{:<44} {}", p.id, p.description);
+        }
+        return;
+    }
     let start = Instant::now();
     engine.load_binary(Path::new(&path)).unwrap();
     let loading = start.elapsed();
@@ -29,6 +37,18 @@ fn main() {
         engine.types().unwrap().types.len(),
         info.debug_info,
     );
+    if std::env::var_os("STRINGS").is_some() {
+        let xrefs = engine.xrefs().unwrap();
+        for s in engine.strings().unwrap().iter() {
+            let from: Vec<String> = xrefs
+                .to_range(s.address, s.address + s.size)
+                .iter()
+                .map(|x| format!("{:x}->{:x}", x.from, x.to))
+                .collect();
+            println!("{:#x} {:?} {}", s.address, s.text, from.join(" "));
+        }
+        return;
+    }
     if wanted.is_empty() {
         for f in functions.iter().take(60) {
             println!(
@@ -58,6 +78,18 @@ fn main() {
                     engine.source_location(f.address)
                 );
                 println!("{}", code.text());
+                if std::env::var_os("LISTING").is_some() {
+                    let xrefs = engine.xrefs().unwrap();
+                    for i in engine.disassemble(f.address, 4096).unwrap() {
+                        let to: Vec<String> = xrefs
+                            .from_range(i.address, i.address + 1)
+                            .iter()
+                            .map(|x| format!("{:?} {:x}", x.kind, x.to))
+                            .collect();
+                        let to = to.join(", ");
+                        println!("{:x}  {:<8} {:<30} {to}", i.address, i.mnemonic, i.operands);
+                    }
+                }
                 if std::env::var_os("GRAPH").is_some() {
                     let listing = engine.disassemble(f.address, 4096).unwrap();
                     let flow = mirage_core::FlowGraph::build(&listing);

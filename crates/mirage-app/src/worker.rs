@@ -367,11 +367,14 @@ mod tests {
                 format: BinaryFormat::Pe64,
                 arch: ArchKind::X86_64,
                 language_id: "x86:LE:64:default:windows".into(),
+                pointer_size: 8,
+                big_endian: false,
                 image_base: 0x1000,
                 entry_point: Some(0x1000),
                 is_stripped: true,
                 sections: vec![],
                 debug_info: None,
+                slices: vec![],
             });
             Ok(())
         }
@@ -394,6 +397,7 @@ mod tests {
                 bytes: vec![0xc3],
                 mnemonic: "ret".into(),
                 operands: String::new(),
+                known_flow: None,
             }])
         }
 

@@ -10,6 +10,8 @@ use iced_x86::{
 use mirage_core::{Address, ArchKind, FunctionOrigin, Xref, XrefKind};
 
 use crate::image::{Image, Seed};
+use crate::lift::Lifter;
+use crate::sweep::Conventions;
 
 #[derive(Default)]
 pub struct Scan {
@@ -21,15 +23,18 @@ pub struct Scan {
     /// Widest direct access to an address, in bytes.
     pub widths: BTreeMap<Address, u8>,
     /// Runs of alignment padding, by start.
-    padding: Vec<(Address, Address)>,
+    pub padding: Vec<(Address, Address)>,
+    /// The function that the startup code hands to the C library.
+    pub main: Option<Address>,
 }
 
-pub fn supports(arch: ArchKind) -> bool {
+/// Whether this module decodes the instructions itself. Others go through the decompiler's p-code.
+pub fn has_decoder(arch: ArchKind) -> bool {
     matches!(arch, ArchKind::X86 | ArchKind::X86_64 | ArchKind::Aarch64)
 }
 
 /// Seeds must already be in `image`; new ones are added to it.
-pub fn scan(image: &mut Image) -> Scan {
+pub fn scan(image: &mut Image, lifter: Option<(&Lifter, &Conventions)>) -> Scan {
     let slots: BTreeSet<Address> = image.imports.iter().filter_map(|i| i.slot).collect();
     let mut pass = Pass {
         image,
@@ -41,9 +46,12 @@ pub fn scan(image: &mut Image) -> Scan {
         starts: BTreeSet::new(),
     };
     for range in image.code.clone() {
-        match image.info.arch {
-            ArchKind::Aarch64 => pass.arm64(range.start, range.end),
-            _ => pass.x86(range.start, range.end),
+        match (lifter, image.info.arch) {
+            (Some((lifter, conventions)), _) => {
+                pass.lifted(range.start, range.end, lifter, conventions);
+            }
+            (None, ArchKind::Aarch64) => pass.arm64(range.start, range.end),
+            (None, _) => pass.x86(range.start, range.end),
         }
     }
     let Pass {
@@ -56,21 +64,19 @@ pub fn scan(image: &mut Image) -> Scan {
     } = pass;
 
     let mut functions: BTreeSet<Address> = image.seeds.keys().copied().collect();
-    let in_stub_section = |address: Address| {
-        image.info.sections.iter().any(|s| {
-            (s.address..s.address + s.size).contains(&address)
-                && (s.name.contains("plt") || s.name.contains("stubs"))
-        })
-    };
-    for xref in &out.xrefs {
-        if xref.kind == XrefKind::Call && starts.contains(&xref.to) && !in_stub_section(xref.to) {
+    for xref in &mut out.xrefs {
+        if matches!(xref.kind, XrefKind::Call | XrefKind::Jump) {
+            xref.to = image.global_entry(xref.to);
+        }
+        if xref.kind == XrefKind::Call && starts.contains(&xref.to) && !image.is_stub(xref.to) {
             out.found.insert(xref.to);
         }
     }
     functions.extend(&out.found);
 
+    let jumped: BTreeSet<Address> = jumps.iter().map(|&(_, to)| to).collect();
     for (start, slot) in slot_jumps {
-        if functions.contains(&start) || in_stub_section(start) {
+        if functions.contains(&start) || jumped.contains(&start) || image.is_stub(start) {
             out.stubs.insert(start, slot);
             out.found.remove(&start);
         }
@@ -90,7 +96,7 @@ pub fn scan(image: &mut Image) -> Scan {
     let taken = image
         .pointers
         .iter()
-        .filter(|(slot, _)| !labels.contains(slot))
+        .filter(|(slot, _)| !labels.contains(slot) && !slots.contains(slot))
         .map(|&(_, target)| target)
         .chain(
             out.xrefs
@@ -101,7 +107,7 @@ pub fn scan(image: &mut Image) -> Scan {
     for target in taken {
         if starts.contains(&target)
             && after_padding.contains(&target)
-            && !in_stub_section(target)
+            && !image.is_stub(target)
             && !in_known(target)
             && !functions.contains(&target)
         {
@@ -115,7 +121,7 @@ pub fn scan(image: &mut Image) -> Scan {
         let own = functions.range(..=from).next_back().copied();
         let next = functions.range(from + 1..).next().copied();
         let leaves = own.is_some_and(|start| to < start) || next.is_some_and(|start| to >= start);
-        let is_free = !functions.contains(&to) && !in_stub_section(to) && !in_known(to);
+        let is_free = !functions.contains(&to) && !image.is_stub(to) && !in_known(to);
         if leaves && is_free && starts.contains(&to) && after_padding.contains(&to) {
             out.found.insert(to);
         }
@@ -195,33 +201,33 @@ fn fill_sizes(image: &mut Image, scan: &Scan) {
     }
 }
 
-struct Pass<'a> {
-    image: &'a Image,
-    slots: &'a BTreeSet<Address>,
-    out: Scan,
-    jumps: Vec<(Address, Address)>,
+pub struct Pass<'a> {
+    pub image: &'a Image,
+    pub slots: &'a BTreeSet<Address>,
+    pub out: Scan,
+    pub jumps: Vec<(Address, Address)>,
     /// First instruction of a sequence jumping through an import slot, and the slot.
-    slot_jumps: Vec<(Address, Address)>,
+    pub slot_jumps: Vec<(Address, Address)>,
     /// Pointer tables indexed by a jump.
     tables: BTreeSet<Address>,
     /// Addresses at which the sweep decoded an instruction.
-    starts: BTreeSet<Address>,
+    pub starts: BTreeSet<Address>,
 }
 
 impl Pass<'_> {
-    fn xref(&mut self, from: Address, to: Address, kind: XrefKind) {
+    pub fn xref(&mut self, from: Address, to: Address, kind: XrefKind) {
         if self.image.is_mapped(to) {
             self.out.xrefs.push(Xref { to, from, kind });
         }
     }
 
-    fn width(&mut self, address: Address, bytes: usize) {
+    pub fn width(&mut self, address: Address, bytes: usize) {
         let bytes = bytes.min(16) as u8;
         let widest = self.out.widths.entry(address).or_insert(bytes);
         *widest = bytes.max(*widest);
     }
 
-    fn pad(&mut self, start: Address, end: Address) {
+    pub fn pad(&mut self, start: Address, end: Address) {
         match self.out.padding.last_mut() {
             Some(last) if last.1 == start => last.1 = end,
             _ => self.out.padding.push((start, end)),
@@ -245,6 +251,9 @@ impl Pass<'_> {
         let mut landing_pad = None;
         // The last load from an indexed table: its end, the table and the register.
         let mut indexed: Option<(Address, Address, Register)> = None;
+        // 32-bit code that can run anywhere keeps an address of its own in a register.
+        let mut base: Option<(Register, Address)> = None;
+        let mut here = None;
         let mut stopped = true;
         let mut seeds = image.seeds.range(start..end).map(|(&a, _)| a).peekable();
 
@@ -288,7 +297,13 @@ impl Pass<'_> {
             ) || mnemonic == Mnemonic::Ud2
                 || mnemonic == Mnemonic::Hlt;
 
-            let memory = memory_target(&instruction);
+            let memory = memory_target(&instruction, base);
+            if bitness == 32 {
+                if image.seeds.contains_key(&at) {
+                    base = None;
+                }
+                self.follow_base(&instruction, &mut base, &mut here);
+            }
             let is_indexed = instruction.memory_index() != Register::None;
             if instruction.flow_control() == FlowControl::IndirectBranch {
                 match (memory, indexed) {
@@ -313,7 +328,8 @@ impl Pass<'_> {
                 | FlowControl::UnconditionalBranch
                 | FlowControl::ConditionalBranch
                     if instruction.op0_kind() != OpKind::Memory
-                        && instruction.near_branch_target() != 0 =>
+                        && instruction.near_branch_target() != 0
+                        && instruction.near_branch_target() != next =>
                 {
                     let target = instruction.near_branch_target();
                     let is_call = instruction.flow_control() == FlowControl::Call;
@@ -355,6 +371,9 @@ impl Pass<'_> {
                             access(&mut factory, &instruction)
                         };
                         self.xref(at, target, kind);
+                        if kind == XrefKind::Read && image.is_table(target) {
+                            self.through_table(at, target);
+                        }
                     }
                     if low_image {
                         for n in 0..instruction.op_count() {
@@ -371,6 +390,68 @@ impl Pass<'_> {
             if matches!(mnemonic, Mnemonic::Endbr64 | Mnemonic::Endbr32) {
                 landing_pad = Some((at, next));
             }
+        }
+    }
+
+    /// Keeps track of `call next; pop ebx; add ebx, distance` and the same through a helper.
+    fn follow_base(
+        &self,
+        instruction: &iced_x86::Instruction,
+        base: &mut Option<(Register, Address)>,
+        here: &mut Option<Address>,
+    ) {
+        use Register::{EAX, EBP, EBX, ECX, EDI, EDX, ESI, ESP};
+        const REGISTERS: [Register; 8] = [EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI];
+        let next = instruction.next_ip();
+        let pushed = here.take();
+        let register = instruction.op0_register();
+        match instruction.mnemonic() {
+            Mnemonic::Call if instruction.op0_kind() != OpKind::Memory => {
+                let target = instruction.near_branch_target();
+                if target == next {
+                    *here = Some(next);
+                } else if let [0x8b, modrm, 0x24, 0xc3, ..] = *self.image.slice(target)
+                    && modrm & 0xc7 == 4
+                {
+                    *base = Some((REGISTERS[usize::from(modrm >> 3)], next));
+                } else if base.is_some_and(|b| matches!(b.0, EAX | ECX | EDX)) {
+                    *base = None;
+                }
+            }
+            Mnemonic::Pop => {
+                if let Some(address) = pushed {
+                    *base = Some((register, address));
+                }
+            }
+            Mnemonic::Add
+                if instruction.op0_kind() == OpKind::Register
+                    && matches!(
+                        instruction.op1_kind(),
+                        OpKind::Immediate32 | OpKind::Immediate8to32
+                    ) =>
+            {
+                if let Some(base) = base.as_mut().filter(|b| b.0 == register) {
+                    let sum = base.1.wrapping_add(instruction.immediate(1));
+                    base.1 = sum & 0xffff_ffff;
+                }
+            }
+            Mnemonic::Mov | Mnemonic::Lea | Mnemonic::Xor | Mnemonic::Movzx
+                if instruction.op0_kind() == OpKind::Register
+                    && base.is_some_and(|b| b.0 == register) =>
+            {
+                *base = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Code that loads an entry of the table of addresses refers to what the entry points to.
+    pub fn through_table(&mut self, at: Address, slot: Address) {
+        if self.slots.contains(&slot) {
+            return;
+        }
+        if let Some(target) = self.image.pointer_at(slot).filter(|&target| target != 0) {
+            self.xref(at, target, XrefKind::Address);
         }
     }
 
@@ -588,7 +669,10 @@ fn is_wide_nop(instruction: &iced_x86::Instruction) -> bool {
 }
 
 /// The fixed address an instruction refers to in memory.
-fn memory_target(instruction: &iced_x86::Instruction) -> Option<Address> {
+fn memory_target(
+    instruction: &iced_x86::Instruction,
+    base: Option<(Register, Address)>,
+) -> Option<Address> {
     if !(0..instruction.op_count()).any(|n| instruction.op_kind(n) == OpKind::Memory) {
         return None;
     }
@@ -597,6 +681,9 @@ fn memory_target(instruction: &iced_x86::Instruction) -> Option<Address> {
     }
     // `table[index*8]` and plain absolute operands.
     let displacement = instruction.memory_displacement64();
+    if let Some((_, base)) = base.filter(|base| base.0 == instruction.memory_base()) {
+        return Some(base.wrapping_add(displacement) & 0xffff_ffff);
+    }
     (instruction.memory_base() == Register::None
         && displacement != 0
         && !matches!(instruction.segment_prefix(), Register::FS | Register::GS))
@@ -604,13 +691,13 @@ fn memory_target(instruction: &iced_x86::Instruction) -> Option<Address> {
 }
 
 fn access(factory: &mut InstructionInfoFactory, instruction: &iced_x86::Instruction) -> XrefKind {
-    let writes = factory
-        .info(instruction)
-        .used_memory()
-        .iter()
-        .any(|memory| {
+    // The operand counts, not the stack that `push` writes along the way.
+    let info = factory.info(instruction);
+    let writes = (0..instruction.op_count())
+        .filter(|&n| instruction.op_kind(n) == OpKind::Memory)
+        .any(|n| {
             matches!(
-                memory.access(),
+                info.op_access(n),
                 OpAccess::Write
                     | OpAccess::CondWrite
                     | OpAccess::ReadWrite

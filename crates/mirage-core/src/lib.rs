@@ -26,8 +26,8 @@ pub use heuristics::{
     infer_calling_convention,
 };
 pub use program::{
-    CodeLine, CodeToken, DataSymbol, Decompilation, ExportInfo, ImportInfo, LocalVar,
-    SourceLocation, StringInfo, TextEncoding, TokenKind, Xref, XrefKind, XrefTable,
+    CodeLine, CodeToken, DataSymbol, Decompilation, ExportInfo, ImportInfo, LoadOptions, LocalVar,
+    ProcessorInfo, SourceLocation, StringInfo, TextEncoding, TokenKind, Xref, XrefKind, XrefTable,
 };
 pub use textgraph::{Branch, Ink, TextGraph, call_tree};
 pub use types::{

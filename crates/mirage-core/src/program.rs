@@ -247,6 +247,27 @@ pub struct SourceLocation {
     pub line: u32,
 }
 
+/// A processor that raw bytes can be read as.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessorInfo {
+    /// The decompiler's name for it, such as `ARM:LE:32:Cortex:default`.
+    pub id: String,
+    pub description: String,
+    pub bits: u8,
+    pub big_endian: bool,
+}
+
+/// How to read a file that does not say it itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadOptions {
+    /// Processor for raw bytes, or `None` to go by the file's header.
+    pub processor: Option<String>,
+    /// Address of the first byte of raw bytes.
+    pub base: Address,
+    /// Preferred part of a universal binary.
+    pub slice: Option<crate::types::ArchKind>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

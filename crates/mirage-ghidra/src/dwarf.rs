@@ -19,10 +19,29 @@ type Slice<'a> = EndianSlice<'a, RunTimeEndian>;
 type Entry<'a> = DebuggingInformationEntry<Slice<'a>>;
 
 pub fn from_image(image: &Image) -> Option<DebugInfo> {
+    if image.flat.is_some() {
+        return from_members(image);
+    }
     let file = File::parse(&image.bytes[..]).ok()?;
     file.section_by_name(".debug_info")
         .or_else(|| file.section_by_name("__debug_info"))?;
     read(&file, image).ok()
+}
+
+/// Members of a library each have debug information of their own.
+fn from_members(image: &Image) -> Option<DebugInfo> {
+    let mut out = DebugInfo::default();
+    for sections in &image.debug {
+        let section = |name: &str| sections.get(name).map(|data| Cow::Borrowed(&data[..]));
+        if section(".debug_info").is_none() {
+            continue;
+        }
+        if let Ok(info) = read_sections(section, !image.info.big_endian, image) {
+            out.merge(info);
+        }
+    }
+    out.lines.sort_unstable();
+    Some(out)
 }
 
 pub fn from_file(path: &Path, image: &Image) -> CoreResult<DebugInfo> {
@@ -55,16 +74,22 @@ pub fn debug_link(image: &Image) -> Option<String> {
 }
 
 fn read(file: &File<'_>, image: &Image) -> gimli::Result<DebugInfo> {
-    let endian = if file.is_little_endian() {
+    let section = |name: &str| file.section_by_name(name)?.uncompressed_data().ok();
+    read_sections(section, file.is_little_endian(), image)
+}
+
+fn read_sections<'d>(
+    section: impl Fn(&str) -> Option<Cow<'d, [u8]>>,
+    is_little_endian: bool,
+    image: &Image,
+) -> gimli::Result<DebugInfo> {
+    let endian = if is_little_endian {
         RunTimeEndian::Little
     } else {
         RunTimeEndian::Big
     };
     let sections = gimli::DwarfSections::load(|id| {
-        let data = file
-            .section_by_name(id.name())
-            .and_then(|section| section.uncompressed_data().ok())
-            .unwrap_or(Cow::Borrowed(&[][..]));
+        let data = section(id.name()).unwrap_or(Cow::Borrowed(&[][..]));
         Ok::<_, gimli::Error>(data)
     })?;
     let dwarf = sections.borrow(|data| EndianSlice::new(data, endian));
@@ -377,10 +402,24 @@ impl<'d, 'a> Unit<'d, 'a> {
     fn register_storage(&self, register: gimli::Register, offset: i64) -> Option<Storage> {
         use mirage_core::ArchKind;
         match (self.image.info.arch, register.0) {
-            (ArchKind::X86_64, 6) | (ArchKind::X86, 5) | (ArchKind::Aarch64, 29) => {
+            (ArchKind::X86_64, 6)
+            | (ArchKind::X86, 5)
+            | (ArchKind::Aarch64, 29)
+            | (ArchKind::Arm, 7 | 11)
+            | (ArchKind::Mips | ArchKind::Mips64, 30)
+            | (ArchKind::PowerPc | ArchKind::PowerPc64, 31)
+            | (ArchKind::Riscv32 | ArchKind::Riscv64, 8)
+            | (ArchKind::LoongArch32 | ArchKind::LoongArch64, 22) => {
                 Some(Storage::FramePointer(offset))
             }
-            (ArchKind::X86_64, 7) | (ArchKind::X86, 4) | (ArchKind::Aarch64, 31) => {
+            (ArchKind::X86_64, 7)
+            | (ArchKind::X86, 4)
+            | (ArchKind::Aarch64, 31)
+            | (ArchKind::Arm, 13)
+            | (ArchKind::Mips | ArchKind::Mips64, 29)
+            | (ArchKind::PowerPc | ArchKind::PowerPc64, 1)
+            | (ArchKind::Riscv32 | ArchKind::Riscv64, 2)
+            | (ArchKind::LoongArch32 | ArchKind::LoongArch64, 3) => {
                 Some(Storage::StackPointer(offset))
             }
             _ => None,

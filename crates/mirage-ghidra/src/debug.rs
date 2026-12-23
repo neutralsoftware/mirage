@@ -57,6 +57,25 @@ impl DebugInfo {
         self.functions.is_empty() && self.globals.is_empty() && self.types.types.is_empty()
     }
 
+    /// Adds what another part of the program says. The first description of something stays.
+    pub fn merge(&mut self, other: Self) {
+        self.format = other.format;
+        for (address, function) in other.functions {
+            self.functions.entry(address).or_insert(function);
+        }
+        for (address, global) in other.globals {
+            self.globals.entry(address).or_insert(global);
+        }
+        for (name, ty) in other.types.types {
+            self.types.types.entry(name).or_insert(ty);
+        }
+        let first = self.files.len() as u32;
+        self.files.extend(other.files);
+        let lines = other.lines.into_iter();
+        self.lines
+            .extend(lines.map(|(at, file, line)| (at, file + first, line)));
+    }
+
     pub fn summary(&self) -> String {
         let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
         let mut text = format!(

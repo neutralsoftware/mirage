@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 pub type Address = u64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BinaryFormat {
     Elf32,
     Elf64,
@@ -13,20 +13,76 @@ pub enum BinaryFormat {
     Pe64,
     MachO32,
     MachO64,
+    /// A single `.o` or `.obj` file, before linking.
+    Object,
+    /// A static library: `.a` or `.lib`.
+    Archive,
+    /// Bytes without a header, such as firmware.
+    Raw,
+    #[default]
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ArchKind {
     X86,
     X86_64,
     Arm,
     Aarch64,
     Mips,
+    Mips64,
     PowerPc,
+    PowerPc64,
     Riscv32,
     Riscv64,
+    Sparc,
+    Sparc64,
+    LoongArch32,
+    LoongArch64,
+    M68k,
+    SuperH,
+    Xtensa,
+    Hexagon,
+    TriCore,
+    PaRisc,
+    Avr,
+    Msp430,
+    Bpf,
+    /// Anything else the decompiler can read. `BinaryInfo::language_id` says what it is.
+    Other,
+    #[default]
     Unknown,
+}
+
+impl ArchKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::X86 => "x86",
+            Self::X86_64 => "x86-64",
+            Self::Arm => "ARM",
+            Self::Aarch64 => "ARM64",
+            Self::Mips => "MIPS",
+            Self::Mips64 => "MIPS64",
+            Self::PowerPc => "PowerPC",
+            Self::PowerPc64 => "PowerPC64",
+            Self::Riscv32 => "RISC-V 32",
+            Self::Riscv64 => "RISC-V 64",
+            Self::Sparc => "SPARC",
+            Self::Sparc64 => "SPARC64",
+            Self::LoongArch32 => "LoongArch32",
+            Self::LoongArch64 => "LoongArch64",
+            Self::M68k => "68000",
+            Self::SuperH => "SuperH",
+            Self::Xtensa => "Xtensa",
+            Self::Hexagon => "Hexagon",
+            Self::TriCore => "TriCore",
+            Self::PaRisc => "PA-RISC",
+            Self::Avr => "AVR",
+            Self::Msp430 => "MSP430",
+            Self::Bpf => "BPF",
+            Self::Other | Self::Unknown => "other",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,13 +103,16 @@ pub struct SectionInfo {
     pub is_writable: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryInfo {
     pub path: String,
     pub binary_hash: String,
     pub format: BinaryFormat,
     pub arch: ArchKind,
+    /// The decompiler's name for the processor, such as `ARM:LE:32:v8:default`.
     pub language_id: String,
+    pub pointer_size: u8,
+    pub big_endian: bool,
     pub image_base: Address,
     pub entry_point: Option<Address>,
     pub is_stripped: bool,
@@ -61,6 +120,9 @@ pub struct BinaryInfo {
     /// Where names, types and lines came from, such as `DWARF, 214 functions`.
     #[serde(default)]
     pub debug_info: Option<String>,
+    /// Processors a universal binary has code for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slices: Vec<ArchKind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -126,6 +188,9 @@ pub struct Instruction {
     pub bytes: Vec<u8>,
     pub mnemonic: String,
     pub operands: String,
+    /// Where execution goes next, when the engine knows. Otherwise the text tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_flow: Option<crate::flow::Flow>,
 }
 
 impl Instruction {

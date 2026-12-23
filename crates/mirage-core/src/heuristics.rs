@@ -360,11 +360,14 @@ mod tests {
             format: BinaryFormat::Pe64,
             arch: ArchKind::X86_64,
             language_id: "x86:LE:64:default:windows".to_string(),
+            pointer_size: 8,
+            big_endian: false,
             image_base: 0x140000000,
             entry_point: Some(0x140001000),
             is_stripped: true,
             sections: vec![],
             debug_info: None,
+            slices: vec![],
         }
     }
 
@@ -374,6 +377,7 @@ mod tests {
             bytes: vec![],
             mnemonic: mnemonic.to_string(),
             operands: operands.to_string(),
+            known_flow: None,
         }
     }
 

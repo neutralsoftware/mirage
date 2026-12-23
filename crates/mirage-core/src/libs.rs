@@ -2,19 +2,18 @@
 
 use crate::cparse::parse_header;
 use crate::ctypes::{DataModel, FuncSig, TypeLibrary};
-use crate::types::BinaryFormat;
 
 const LIBC: &str = include_str!("../headers/libc.h");
 const POSIX: &str = include_str!("../headers/posix.h");
 const WIN32: &str = include_str!("../headers/win32.h");
 
-/// The functions a binary of this format can be expected to import.
-pub fn standard_library(format: BinaryFormat, model: DataModel) -> TypeLibrary {
+/// The functions that programs of a platform can be expected to import.
+pub fn standard_library(is_windows: bool, model: DataModel) -> TypeLibrary {
     let mut library = TypeLibrary::default();
-    let platform = match format {
-        BinaryFormat::Pe32 | BinaryFormat::Pe64 => WIN32,
-        _ => POSIX,
-    };
+    if model.pointer < 4 {
+        return library; // Microcontrollers have no operating system, and a different `int`.
+    }
+    let platform = if is_windows { WIN32 } else { POSIX };
     for text in [LIBC, platform] {
         match parse_header(text, model, &library) {
             Ok(parsed) => library.extend(parsed),
@@ -44,13 +43,13 @@ mod tests {
 
     #[test]
     fn bundled_headers_parse_on_every_data_model() {
-        for (format, model) in [
-            (BinaryFormat::Elf64, DataModel::LP64),
-            (BinaryFormat::Elf32, DataModel::ILP32),
-            (BinaryFormat::Pe64, DataModel::LLP64),
-            (BinaryFormat::Pe32, DataModel::WIN32),
+        for (is_windows, model) in [
+            (false, DataModel::LP64),
+            (false, DataModel::ILP32),
+            (true, DataModel::LLP64),
+            (true, DataModel::WIN32),
         ] {
-            let library = standard_library(format, model);
+            let library = standard_library(is_windows, model);
             assert!(library.functions.len() > 350, "{}", library.functions.len());
             let fread = &library.functions["fread"];
             assert_eq!(fread.params.len(), 4);
@@ -77,7 +76,7 @@ mod tests {
 
     #[test]
     fn decorated_names_find_their_prototype() {
-        let library = standard_library(BinaryFormat::Pe32, DataModel::WIN32);
+        let library = standard_library(true, DataModel::WIN32);
         for name in [
             "printf",
             "_printf",

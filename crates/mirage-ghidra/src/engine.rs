@@ -7,13 +7,14 @@ use mirage_core::libs::{find_prototype, standard_library};
 use mirage_core::{
     Address, AnalysisEngine, BinaryInfo, CType, CallEdge, CallGraph, CoreError, CoreResult,
     DataModel, DataSymbol, Decompilation, ExportInfo, FuncSig, FunctionInfo, FunctionOrigin,
-    ImportInfo, Instruction, Param, ProjectAnnotations, SourceLocation, StringInfo, TextEncoding,
-    TypeLibrary, Xref, XrefKind, XrefTable,
+    ImportInfo, Instruction, LoadOptions, Param, ProcessorInfo, ProjectAnnotations, SourceLocation,
+    StringInfo, TextEncoding, TypeLibrary, Xref, XrefKind, XrefTable,
 };
 
 use crate::backend::{Backend, FunctionFacts, LocalEdits, StackLocal, Surroundings};
 use crate::debug::{self, DebugInfo};
 use crate::image::Image;
+use crate::lift::Lifter;
 use crate::{disasm, golang, prologue, scan, strings};
 
 /// Everything derived from the file. Immutable once loaded.
@@ -38,6 +39,8 @@ struct Loaded {
 /// The decompiler and the edits it currently reflects.
 struct Session {
     backend: Backend,
+    /// Knows where instructions lead, on processors whose mnemonics this program does not.
+    lifter: Option<Lifter>,
     names: BTreeMap<Address, String>,
     signatures: BTreeMap<Address, FuncSig>,
     locals: BTreeMap<Address, LocalEdits>,
@@ -52,6 +55,12 @@ struct Session {
 pub struct GhidraEngine {
     state: Option<(Arc<Loaded>, Mutex<Session>)>,
     path: PathBuf,
+    options: LoadOptions,
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
 // Compile-time guarantee that GhidraEngine can be owned/shared across worker threads.
@@ -83,13 +92,14 @@ impl GhidraEngine {
     }
 
     fn open(&mut self, path: &Path, external: Option<DebugInfo>) -> CoreResult<()> {
-        let mut image = Image::load(path)?;
+        let mut image = Image::load(path, &self.options)?;
         let debug = external
             .or_else(|| debug::find(path, &image))
             .unwrap_or_default();
-        let mut loaded = Loaded::analyze(&mut image, debug)?;
-        let session = loaded.session(BTreeMap::new(), TypeLibrary::default(), &image)?;
-        loaded.info.language_id = session.backend.program().language_id().to_string();
+        let name = file_name(path);
+        let mut backend = Backend::new(&name, &image)?;
+        let mut loaded = Loaded::analyze(&mut image, debug, &mut backend)?;
+        let session = loaded.session(BTreeMap::new(), TypeLibrary::default(), backend);
         loaded.image = image;
         self.path = path.to_path_buf();
         self.state = Some((Arc::new(loaded), Mutex::new(session)));
@@ -98,9 +108,9 @@ impl GhidraEngine {
 }
 
 impl Loaded {
-    fn analyze(image: &mut Image, debug: DebugInfo) -> CoreResult<Self> {
+    fn analyze(image: &mut Image, debug: DebugInfo, backend: &mut Backend) -> CoreResult<Self> {
         use crate::image::Seed;
-        let library = standard_library(image.info.format, image.data_model());
+        let library = standard_library(image.is_windows, image.data_model());
         for (&address, function) in &debug.functions {
             let seed = image.seeds.entry(address).or_insert(Seed {
                 name: None,
@@ -137,15 +147,11 @@ impl Loaded {
             seed.size = seed.size.or(end.map(|end| end - address));
         }
 
-        let supported = scan::supports(image.info.arch);
-        let mut scanned = if supported {
-            scan::scan(image)
-        } else {
-            scan::Scan::default()
+        let lifter = match scan::has_decoder(image.info.arch) {
+            true => None,
+            false => backend.lifter(image),
         };
-        if !supported {
-            slow_scan(image, &mut scanned)?;
-        }
+        let mut scanned = scan::scan(image, lifter.as_ref().map(|(l, c)| (l, c)));
 
         let mut imports = std::mem::take(&mut image.imports);
         let mut slots = HashMap::new();
@@ -174,6 +180,7 @@ impl Loaded {
                 FunctionInfo {
                     raw_symbol: seed.symbol.clone(),
                     size_hint: seed.size,
+                    library: image.members.get(&address).cloned(),
                     ..FunctionInfo::new(address, name, seed.origin)
                 },
             );
@@ -206,7 +213,7 @@ impl Loaded {
                 signatures.insert(address, sig.clone());
             }
         }
-        name_main(image, &mut functions, &imports, &slots, &scanned.xrefs);
+        name_main(image, &mut functions, &imports, &slots, &scanned);
         for address in name_printf(image, &mut functions, &imports, &slots, &scanned.xrefs) {
             if let Some(sig) = find_prototype(&library, "printf") {
                 signatures.insert(address, sig.clone());
@@ -303,20 +310,19 @@ impl Loaded {
         &self,
         headers: BTreeMap<String, String>,
         user_types: TypeLibrary,
-        image: &Image,
-    ) -> CoreResult<Session> {
-        let name = Path::new(&self.info.path).file_name().map_or_else(
-            || self.info.path.clone(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let full = !scan::supports(self.info.arch);
-        let mut backend = Backend::new(&name, image.bytes.clone(), image.data_model(), full)?;
+        mut backend: Backend,
+    ) -> Session {
         let mut types = self.library.clone();
         types.extend(self.debug.types.clone());
         types.extend(user_types.clone());
         backend.set_types(types);
+        let lifter = match scan::has_decoder(self.info.arch) {
+            true => None,
+            false => backend.lifter(&self.image).map(|(lifter, _)| lifter),
+        };
         let mut session = Session {
             backend,
+            lifter,
             names: BTreeMap::new(),
             signatures: BTreeMap::new(),
             locals: BTreeMap::new(),
@@ -325,7 +331,7 @@ impl Loaded {
             by_name: HashMap::new(),
         };
         session.index_names(self);
-        Ok(session)
+        session
     }
 
     fn known_types(&self, user: &TypeLibrary) -> TypeLibrary {
@@ -357,6 +363,10 @@ impl Loaded {
 }
 
 impl Session {
+    fn reader(&self) -> disasm::Reader<'_> {
+        disasm::Reader::new(self.backend.program(), self.lifter.as_ref())
+    }
+
     fn index_names(&mut self, loaded: &Loaded) {
         self.by_name.clear();
         for (&address, symbol) in &loaded.data {
@@ -392,7 +402,7 @@ impl Session {
             .or_else(|| loaded.signatures.get(&address));
         let mut locals = Vec::new();
         if with_locals && let Some(function) = loaded.debug.functions.get(&address) {
-            let frame = prologue::measure(&loaded.image, address);
+            let frame = prologue::measure(&loaded.image, self.lifter.as_ref(), address);
             locals.extend(function.locals.iter().filter_map(|local| {
                 let offset = frame.resolve(local.storage)?;
                 Some(StackLocal {
@@ -418,17 +428,34 @@ impl Session {
     fn prepare(&mut self, loaded: &Loaded, address: Address) -> CoreResult<()> {
         let facts = self.facts(loaded, address, true);
         self.backend.declare_function(address, &facts)?;
+        if let Some(local) = loaded.image.local_entry(address) {
+            let _ = self.backend.declare_function(local, &facts);
+        }
         let end = loaded.end_of(address);
-        let mentioned: BTreeMap<Address, XrefKind> = loaded
+        let mut mentioned: BTreeMap<Address, XrefKind> = loaded
             .xrefs
             .from_range(address, end)
             .iter()
             .filter(|x| x.to != address)
             .map(|x| (x.to, x.kind))
             .collect();
+        let through: Vec<Address> = mentioned
+            .keys()
+            .filter(|to| !self.names.contains_key(to) && is_fixed_pointer(loaded, **to))
+            .filter_map(|&to| loaded.image.pointer_at(to))
+            .collect();
+        for to in through {
+            mentioned.entry(to).or_insert(XrefKind::Address);
+        }
         for (&to, &kind) in &mentioned {
+            // Numbers that code keeps right behind itself never change either.
+            if loaded.image.flat.is_some() && kind == XrefKind::Read && loaded.image.is_code(to) {
+                let _ = self.backend.set_constant(to, width(loaded, to), true);
+                continue;
+            }
             if !loaded.image.is_code(to) {
-                let constant = !self.names.contains_key(&to) && is_constant(loaded, to);
+                let constant = !self.names.contains_key(&to)
+                    && (is_constant(loaded, to) || is_fixed_pointer(loaded, to));
                 let size = width(loaded, to).max(loaded.image.pointer_size() as u64);
                 let _ = self.backend.set_constant(to, size, constant);
                 if constant {
@@ -441,10 +468,26 @@ impl Session {
         Ok(())
     }
 
+    /// Instructions that leave the function for good by jumping to another one.
+    fn tail_calls(&self, loaded: &Loaded, address: Address) -> Vec<Address> {
+        let own = address..loaded.end_of(address);
+        let mut reader = self.reader();
+        let jumps = loaded.xrefs.from_range(own.start, own.end).iter();
+        jumps
+            .filter(|x| x.kind == XrefKind::Jump && !own.contains(&x.to))
+            .filter(|x| loaded.functions.contains_key(&x.to))
+            .filter(|x| reader.is_jump(x.from))
+            .map(|x| x.from)
+            .collect()
+    }
+
     fn declare(&mut self, loaded: &Loaded, to: Address, kind: XrefKind) -> CoreResult<()> {
         if loaded.functions.contains_key(&to) {
             let known_locals = loaded.debug.functions.contains_key(&to);
             let facts = self.facts(loaded, to, known_locals);
+            if let Some(local) = loaded.image.local_entry(to) {
+                self.backend.declare_function(local, &facts)?;
+            }
             return self.backend.declare_function(to, &facts);
         }
         if let Some(&n) = loaded.slots.get(&to) {
@@ -583,6 +626,26 @@ fn is_constant(loaded: &Loaded, address: Address) -> bool {
             .all(|x| x.kind == XrefKind::Read)
 }
 
+/// Entries of the table through which position-independent code finds its own functions and data.
+fn is_fixed_pointer(loaded: &Loaded, address: Address) -> bool {
+    loaded.image.is_table(address)
+        && !loaded.slots.contains_key(&address)
+        && loaded
+            .data
+            .get(&address)
+            .is_none_or(|symbol| symbol.name.starts_with(".refptr"))
+        && loaded.widths.get(&address).copied() == Some(loaded.info.pointer_size)
+        && loaded
+            .image
+            .pointer_at(address)
+            .is_some_and(|target| target != 0 && loaded.image.is_near(target))
+        && loaded
+            .xrefs
+            .to(address)
+            .iter()
+            .all(|x| x.kind == XrefKind::Read)
+}
+
 fn string_at(loaded: &Loaded, address: Address) -> Option<&StringInfo> {
     let at = loaded
         .strings
@@ -652,8 +715,9 @@ fn name_main(
     functions: &mut BTreeMap<Address, FunctionInfo>,
     imports: &[ImportInfo],
     slots: &HashMap<Address, usize>,
-    xrefs: &[Xref],
+    scanned: &scan::Scan,
 ) {
+    let xrefs = &scanned.xrefs[..];
     let Some(entry) = image.info.entry_point else {
         return;
     };
@@ -697,6 +761,8 @@ fn name_main(
                     .map(|x| x.to)
             })
             .or_else(|| called_with_globals(entry, end, &calls, xrefs, functions))
+    } else if !scan::has_decoder(image.info.arch) {
+        scanned.main
     } else {
         // `main` is the first argument of `__libc_start_main`.
         let mut taken: Vec<(Address, Address)> = xrefs
@@ -928,45 +994,19 @@ fn add_hints(
     }
 }
 
-/// Architectures without a fast decoder go through the decompiler's own analysis.
-fn slow_scan(image: &mut Image, out: &mut scan::Scan) -> CoreResult<()> {
-    let mut backend = Backend::new("program", image.bytes.clone(), image.data_model(), true)?;
-    let program = backend.program_mut();
-    let _ = program.discover_functions();
-    for entry in program.functions().unwrap_or_default() {
-        if image.is_code(entry.address) {
-            let is_generic = entry.name.starts_with("func_") || entry.name.starts_with("FUN_");
-            image
-                .seeds
-                .entry(entry.address)
-                .or_insert(crate::image::Seed {
-                    name: (!is_generic).then_some(entry.name),
-                    symbol: None,
-                    size: None,
-                    origin: FunctionOrigin::Discovered,
-                });
-        }
-    }
-    for edge in program.call_graph().unwrap_or_default() {
-        out.xrefs.push(Xref {
-            to: edge.callee,
-            from: edge.call_site,
-            kind: XrefKind::Call,
-        });
-    }
-    for &(from, to) in &image.pointers {
-        out.xrefs.push(Xref {
-            to,
-            from,
-            kind: XrefKind::Address,
-        });
-    }
-    Ok(())
-}
-
 impl AnalysisEngine for GhidraEngine {
     fn load_binary(&mut self, path: &Path) -> CoreResult<()> {
+        self.options = LoadOptions::default();
         self.open(path, None)
+    }
+
+    fn load_with(&mut self, path: &Path, options: &LoadOptions) -> CoreResult<()> {
+        self.options = options.clone();
+        self.open(path, None)
+    }
+
+    fn processors(&self) -> &[ProcessorInfo] {
+        crate::processor::all()
     }
 
     fn binary_info(&self) -> Option<&BinaryInfo> {
@@ -999,30 +1039,31 @@ impl AnalysisEngine for GhidraEngine {
         let loaded = self.loaded()?;
         let starts: BTreeSet<Address> = loaded.functions.keys().copied().collect();
         let session = self.session()?;
-        let mut out = disasm::disassemble_bounded(
-            session.backend.program(),
+        let function = loaded.functions.get(&addr);
+        // Debug information and unwind tables know the end better than control flow does.
+        let is_exact = loaded
+            .debug
+            .functions
+            .get(&addr)
+            .is_some_and(|f| f.size > 0);
+        let end = function
+            .and_then(|f| f.size_hint)
+            .filter(|&size| size > 0 && (is_exact || session.lifter.is_some()))
+            .map(|size| addr + size);
+        disasm::disassemble_bounded(
+            session.reader(),
             addr,
             count,
+            end,
             &starts,
             &loaded.image.code,
-        )?;
-        // Debug information and unwind tables know the end better than control flow does.
-        if let Some(size) = loaded.functions.get(&addr).and_then(|f| f.size_hint)
-            && loaded
-                .debug
-                .functions
-                .get(&addr)
-                .is_some_and(|f| f.size > 0)
-        {
-            out.retain(|i| i.address < addr + size);
-        }
-        Ok(out)
+        )
     }
 
     fn disassemble_unbounded(&self, addr: u64, count: usize) -> CoreResult<Vec<Instruction>> {
         let loaded = self.loaded()?;
         let session = self.session()?;
-        disasm::disassemble_unbounded(session.backend.program(), addr, count, &loaded.image.code)
+        disasm::disassemble_unbounded(session.reader(), addr, count, &loaded.image.code)
     }
 
     fn decompile(&self, addr: u64) -> CoreResult<String> {
@@ -1034,12 +1075,14 @@ impl AnalysisEngine for GhidraEngine {
         let mut session = self.session()?;
         session.prepare(&loaded, addr)?;
         let edits = session.locals.get(&addr).cloned().unwrap_or_default();
+        let leaves = session.tail_calls(&loaded, addr);
         let Session {
             backend, by_name, ..
         } = &mut *session;
         backend.decompile(
             addr,
             &edits,
+            &leaves,
             &Around {
                 loaded: &loaded,
                 by_name,
@@ -1066,7 +1109,8 @@ impl AnalysisEngine for GhidraEngine {
                 }
             }
             // The decompiler cannot redefine a type, so it starts over with the new ones.
-            *session = loaded.session(annotations.headers.clone(), user, &loaded.image)?;
+            let backend = Backend::new(&file_name(&self.path), &loaded.image)?;
+            *session = loaded.session(annotations.headers.clone(), user, backend);
         }
 
         let known = loaded.known_types(&session.user_types);

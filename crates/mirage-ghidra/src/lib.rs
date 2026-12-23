@@ -9,13 +9,18 @@ mod demangle;
 mod disasm;
 mod dwarf;
 mod engine;
+mod firmware;
 mod format;
 mod golang;
 mod image;
+mod lift;
+mod link;
 mod markup;
 mod pdb;
+mod processor;
 mod prologue;
 mod scan;
 mod strings;
+mod sweep;
 
 pub use engine::GhidraEngine;

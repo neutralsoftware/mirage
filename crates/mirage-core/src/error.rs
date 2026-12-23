@@ -12,6 +12,14 @@ pub enum CoreError {
     #[error("failed to load binary: {0}")]
     LoadFailed(String),
 
+    /// No header says what the file is. Loading works once a processor is chosen.
+    #[error("'{path}' has no header that Mirage knows")]
+    UnknownFormat {
+        path: String,
+        /// Whether the file at least says where its bytes go.
+        has_addresses: bool,
+    },
+
     #[error("analysis failed at {addr:#x}: {message}")]
     AnalysisFailed { addr: u64, message: String },
 

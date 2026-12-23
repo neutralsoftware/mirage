@@ -5,7 +5,8 @@ use crate::ctypes::{DataModel, TypeLibrary};
 use crate::db::ProjectAnnotations;
 use crate::error::{CoreError, CoreResult};
 use crate::program::{
-    DataSymbol, Decompilation, ExportInfo, ImportInfo, SourceLocation, StringInfo, XrefTable,
+    DataSymbol, Decompilation, ExportInfo, ImportInfo, LoadOptions, ProcessorInfo, SourceLocation,
+    StringInfo, XrefTable,
 };
 use crate::types::{BinaryInfo, CallGraph, FunctionInfo, Instruction};
 
@@ -17,6 +18,14 @@ use crate::types::{BinaryInfo, CallGraph, FunctionInfo, Instruction};
 /// Methods with a default body are optional capabilities.
 pub trait AnalysisEngine: Send + Sync {
     fn load_binary(&mut self, path: &Path) -> CoreResult<()>;
+    /// Loads a file that needs to be told what it is, such as firmware.
+    fn load_with(&mut self, path: &Path, _options: &LoadOptions) -> CoreResult<()> {
+        self.load_binary(path)
+    }
+    /// Processors that `LoadOptions` can name.
+    fn processors(&self) -> &[ProcessorInfo] {
+        &[]
+    }
     fn binary_info(&self) -> Option<&BinaryInfo>;
     fn functions(&self) -> CoreResult<Vec<FunctionInfo>>;
     fn disassemble(&self, addr: u64, count: usize) -> CoreResult<Vec<Instruction>>;

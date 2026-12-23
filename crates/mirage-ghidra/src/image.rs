@@ -7,7 +7,7 @@ use std::path::Path;
 
 use mirage_core::{
     Address, ArchKind, BinaryFormat, BinaryInfo, CoreError, CoreResult, DataModel, ExportInfo,
-    FunctionOrigin, ImportInfo, SectionInfo, sha256_hex,
+    FunctionOrigin, ImportInfo, LoadOptions, SectionInfo, sha256_hex,
 };
 use object::read::macho::{
     FatArch, LoadCommandVariant, MachHeader, MachOFatFile32, MachOFatFile64, MachOFile, Nlist,
@@ -20,6 +20,8 @@ use object::{
 };
 
 use crate::demangle::readable;
+use crate::link::{self, Linked, Part};
+use crate::{firmware, processor};
 
 /// A function start known before looking at any code.
 #[derive(Clone, Debug)]
@@ -50,6 +52,21 @@ pub struct Image {
     /// Pointers stored in data, decoded from relocations or fixups.
     pub pointers: Vec<(Address, Address)>,
     pub build_id: Option<Vec<u8>>,
+    /// Set when `bytes` is memory as it is, starting here, instead of an executable file.
+    pub flat: Option<Address>,
+    pub is_windows: bool,
+    /// Where ARM code changes between its two instruction sets. The flag says Thumb.
+    pub thumb: BTreeMap<Address, bool>,
+    /// Data between instructions that the file marks as such.
+    pub literals: Vec<Range<Address>>,
+    /// Registers with a fixed value throughout the program.
+    pub fixed: Vec<(&'static str, Address)>,
+    /// Debug sections of object files, by member.
+    pub debug: Vec<std::collections::HashMap<String, Vec<u8>>>,
+    /// Library member of each function.
+    pub members: BTreeMap<Address, String>,
+    /// Bytes of code that depend on where other things are.
+    pub patched: Vec<Range<Address>>,
 }
 
 impl Image {
@@ -66,30 +83,351 @@ impl Image {
             exports: Vec::new(),
             pointers: Vec::new(),
             build_id: None,
+            flat: None,
+            is_windows: false,
+            thumb: BTreeMap::new(),
+            literals: Vec::new(),
+            fixed: Vec::new(),
+            debug: Vec::new(),
+            members: BTreeMap::new(),
+            patched: Vec::new(),
         }
     }
 
-    pub fn load(path: &Path) -> CoreResult<Self> {
+    pub fn load(path: &Path, options: &LoadOptions) -> CoreResult<Self> {
         let raw = std::fs::read(path)?;
-        let binary_hash = sha256_hex(&raw);
-        let native = if cfg!(target_arch = "aarch64") {
+        let hash = sha256_hex(&raw);
+        let native = options.slice.unwrap_or(if cfg!(target_arch = "aarch64") {
             ArchKind::Aarch64
         } else {
             ArchKind::X86_64
-        };
+        });
+        let slices = slices(&raw);
         let bytes = matching_slice(&raw, native).unwrap_or(raw);
-        let mut image = {
-            let file = File::parse(&bytes[..]).map_err(|err| {
-                CoreError::LoadFailed(format!(
-                    "'{}' is not a supported binary: {err}",
-                    path.display()
-                ))
+        let name = path.to_string_lossy().into_owned();
+        let mut image = if let Some(language) = &options.processor {
+            Self::from_memory(name, language, firmware::read(&bytes, options.base))
+        } else if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
+            let members = link::members(&bytes)?;
+            Self::from_linked(name, BinaryFormat::Archive, &members, link::link(&members)?)?
+        } else {
+            let file = File::parse(&bytes[..]).map_err(|_| CoreError::UnknownFormat {
+                path: name.clone(),
+                has_addresses: firmware::has_addresses(&bytes),
             })?;
-            Self::describe(path, binary_hash, &bytes, &file)
+            if file.kind() == object::ObjectKind::Relocatable {
+                let member = [(crate::link::file_name(path), &bytes[..])];
+                Self::from_linked(name, BinaryFormat::Object, &member, link::link(&member)?)?
+            } else {
+                let mut image = Self::describe(path, String::new(), &bytes, &file)?;
+                drop(file);
+                image.bytes = bytes;
+                image
+            }
         };
-        image.bytes = bytes;
+        image.info.binary_hash = hash;
+        image.info.slices = slices;
         image.collect_plain_pointers();
+        if image.info.arch == ArchKind::Arm {
+            image.find_thumb();
+        }
         Ok(image)
+    }
+
+    fn for_language(path: String, format: BinaryFormat, language: &str) -> Self {
+        let mut parts = language.split(':');
+        let big_endian = parts.nth(1).is_some_and(|order| order.starts_with("BE"));
+        let bits: u8 = parts
+            .next()
+            .and_then(|bits| bits.parse().ok())
+            .unwrap_or(32);
+        Self::empty(BinaryInfo {
+            path,
+            binary_hash: String::new(),
+            format,
+            arch: processor::arch(language),
+            language_id: language.to_string(),
+            pointer_size: match bits {
+                0..=16 => 2,
+                17..=32 => 4,
+                _ => 8,
+            },
+            big_endian,
+            image_base: 0,
+            entry_point: None,
+            is_stripped: true,
+            sections: Vec::new(),
+            debug_info: None,
+            slices: Vec::new(),
+        })
+    }
+
+    /// Memory without any description, such as firmware. All of it may be code.
+    fn from_memory(path: String, language: &str, memory: firmware::Memory) -> Self {
+        let mut image = Self::for_language(path, BinaryFormat::Raw, language);
+        let base = memory.base;
+        image.info.image_base = base;
+        image.flat = Some(base);
+        let blocks = memory.blocks.len();
+        for (n, block) in memory.blocks.into_iter().enumerate() {
+            image.info.sections.push(SectionInfo {
+                name: match blocks {
+                    1 => "memory".into(),
+                    _ => format!("memory{n}"),
+                },
+                address: block.start,
+                size: block.end - block.start,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            });
+            image.mappings.push(Mapping {
+                file: (block.start - base) as usize..(block.end - base) as usize,
+                address: block.clone(),
+            });
+            image.code.push(block);
+        }
+        image.bytes = memory.bytes;
+        let entry = memory.entry.or_else(|| {
+            let vectors = firmware::vectors(&image);
+            for &vector in &vectors {
+                let address = image.code_address(vector);
+                image.seed(address, FunctionOrigin::EntryFallback, None, None);
+            }
+            vectors.first().map(|vector| vector & !1)
+        });
+        let entry = entry.unwrap_or(base);
+        image.info.entry_point = Some(entry);
+        image.seed(entry, FunctionOrigin::EntryFallback, None, None);
+        image
+    }
+
+    fn from_linked(
+        path: String,
+        format: BinaryFormat,
+        members: &[(String, &[u8])],
+        linked: Linked,
+    ) -> CoreResult<Self> {
+        let first = members.iter().find_map(|(_, bytes)| {
+            let file = File::parse(*bytes).ok()?;
+            Some((
+                processor::language(&file, bytes)?,
+                matches!(file, File::Coff(_) | File::CoffBig(_)),
+                matches!(file, File::MachO32(_) | File::MachO64(_)),
+            ))
+        });
+        let (language, is_windows, is_macho) = match first {
+            Some(first) => first,
+            // Import libraries describe a DLL and have no code of their own.
+            None if !linked.externs.is_empty() => ("x86:LE:64:default:windows".into(), true, false),
+            None => return Err(unsupported()),
+        };
+        let mut image = Self::for_language(path, format, &language);
+        image.is_windows = is_windows;
+        let base = linked.base;
+        image.info.image_base = base;
+        image.flat = Some(base);
+        let strip = is_macho || (is_windows && image.info.arch == ArchKind::X86);
+        for &(part, address, size) in &linked.parts {
+            let range = address..address + size;
+            if part == Part::Code {
+                image.code.push(range.clone());
+            }
+            if part != Part::Extern {
+                image.mappings.push(Mapping {
+                    file: (address - base) as usize..(range.end - base) as usize,
+                    address: range,
+                });
+            }
+            image.info.sections.push(SectionInfo {
+                name: part.name().into(),
+                address,
+                size,
+                is_executable: part == Part::Code,
+                is_readable: true,
+                is_writable: matches!(part, Part::Data | Part::Zeros),
+            });
+        }
+        let mut symbols = linked.symbols;
+        symbols.sort_by_key(|symbol| !symbol.is_global);
+        for symbol in &symbols {
+            if symbol.is_function {
+                let address = image.code_address(symbol.address);
+                let origin = FunctionOrigin::SymbolTable;
+                image.seed_as(
+                    address,
+                    origin,
+                    Some(&symbol.name),
+                    Some(symbol.size),
+                    strip,
+                );
+                if members.len() > 1 {
+                    let member = linked.members[symbol.member].clone();
+                    image.members.entry(address).or_insert(member);
+                }
+                if symbol.is_global {
+                    image.exports.push(ExportInfo {
+                        name: readable(&symbol.name, strip),
+                        address,
+                    });
+                }
+            } else {
+                image
+                    .data
+                    .entry(symbol.address)
+                    .or_insert((readable(&symbol.name, strip), symbol.size));
+            }
+        }
+        image.info.is_stripped = image.seeds.is_empty();
+        image.exports.sort_by(|a, b| a.name.cmp(&b.name));
+        image.exports.dedup();
+        for symbol in linked.externs {
+            image.imports.push(ImportInfo {
+                name: readable(&symbol.name, strip),
+                library: symbol.library,
+                slot: symbol.is_pointer.then_some(symbol.address),
+                thunk: (!symbol.is_pointer).then_some(symbol.address),
+                signature: None,
+            });
+        }
+        image.pointers = linked.pointers;
+        image.bytes = linked.bytes;
+        image.debug = linked.debug;
+        image.patched = linked.patched;
+        image.fixed = linked.fixed;
+        Ok(image)
+    }
+
+    /// Code addresses of ARM carry the instruction set in their lowest bit.
+    pub fn code_address(&mut self, address: Address) -> Address {
+        if self.info.arch != ArchKind::Arm {
+            return address;
+        }
+        if address & 1 == 1 {
+            self.thumb.insert(address & !1, true);
+        }
+        address & !1
+    }
+
+    pub fn is_thumb(&self, address: Address) -> bool {
+        self.thumb
+            .range(..=address)
+            .next_back()
+            .is_some_and(|(_, &thumb)| thumb)
+    }
+
+    pub fn is_literal(&self, address: Address) -> bool {
+        let at = self.literals.partition_point(|r| r.start <= address);
+        at > 0 && self.literals[at - 1].contains(&address)
+    }
+
+    /// Reads a number in the byte order of the program.
+    pub fn number(&self, address: Address, size: usize) -> Option<u64> {
+        let bytes = self.slice(address).get(..size)?;
+        let fold = |value: u64, byte: &u8| value << 8 | u64::from(*byte);
+        Some(if self.info.big_endian {
+            bytes.iter().fold(0, fold)
+        } else {
+            bytes.iter().rev().fold(0, fold)
+        })
+    }
+
+    /// Whether pointers here never change once the program runs.
+    pub fn is_table(&self, address: Address) -> bool {
+        self.info.sections.iter().any(|s| {
+            let is_fixed = !s.is_writable && !s.is_executable;
+            let is_table = s.name.contains("got") || [".toc", ".plt"].contains(&s.name.as_str());
+            (is_fixed || is_table) && (s.address..s.address + s.size).contains(&address)
+        })
+    }
+
+    /// Whether this is where linkers put the code that jumps to imported functions.
+    pub fn is_stub(&self, address: Address) -> bool {
+        self.info.sections.iter().any(|s| {
+            (s.name.contains("plt") || s.name.contains("stubs"))
+                && (s.address..s.address + s.size).contains(&address)
+        })
+    }
+
+    /// PowerPC functions start by finding their data from their own address. Callers that share
+    /// the data skip those two instructions.
+    pub fn local_entry(&self, address: Address) -> Option<Address> {
+        if self.info.arch != ArchKind::PowerPc64 {
+            return None;
+        }
+        let (first, second) = (self.number(address, 4)?, self.number(address + 4, 4)?);
+        let is_setup = matches!(first >> 16, 0x3c4c | 0x3c40) && second >> 16 == 0x3842;
+        is_setup.then_some(address + 8)
+    }
+
+    /// The start of the function that a call to `address` means.
+    pub fn global_entry(&self, address: Address) -> Address {
+        let before = address.wrapping_sub(8);
+        match self.local_entry(before) {
+            Some(local) if local == address => before,
+            _ => address,
+        }
+    }
+
+    /// The pointer stored here, relocated.
+    pub fn pointer_at(&self, address: Address) -> Option<Address> {
+        match self.pointers.binary_search_by_key(&address, |p| p.0) {
+            Ok(n) => Some(self.pointers[n].1),
+            Err(_) => self.number(address, self.pointer_size()),
+        }
+    }
+
+    /// Without symbols nothing says which instruction set is where, but the two look different:
+    /// most ARM instructions start with the condition "always", and few pairs of Thumb ones do.
+    fn find_thumb(&mut self) {
+        const WINDOW: u64 = 0x400;
+        let only_thumb = ["Cortex", "v8-m", "v8T"];
+        if only_thumb
+            .iter()
+            .any(|name| self.info.language_id.contains(name))
+        {
+            self.thumb = self.code.iter().map(|r| (r.start, true)).collect();
+            return;
+        }
+        let mut marks: Vec<Address> = self.seeds.keys().copied().collect();
+        for range in &self.code {
+            marks.push(range.start);
+            marks.extend((range.start..range.end).step_by(WINDOW as usize).skip(1));
+            marks.push(range.end);
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        let known = std::mem::take(&mut self.thumb);
+        let mut out = BTreeMap::new();
+        let mut last = known.values().next().copied().unwrap_or(false);
+        for pair in marks.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            if !self.is_code(start) {
+                continue;
+            }
+            // Thumb functions may start halfway a word.
+            let first = start.next_multiple_of(4);
+            let words = (first..end.min(first + WINDOW))
+                .step_by(4)
+                .filter_map(|at| self.number(at, 4))
+                .collect::<Vec<_>>();
+            let always = words.iter().filter(|&&word| word >> 28 == 0xe).count();
+            let is_seed = self.seeds.contains_key(&start);
+            let known_here = if is_seed {
+                known.get(&start).copied()
+            } else {
+                // The middle of something continues what came before.
+                known.range(..=start).next_back().map(|(_, &thumb)| thumb)
+            };
+            let is_thumb = known_here.unwrap_or_else(|| match words.len() {
+                0 => start % 4 != 0 || last,
+                len => start % 4 != 0 || always * 2 < len,
+            });
+            out.insert(start, is_thumb);
+            last = is_thumb;
+        }
+        out.extend(known);
+        self.thumb = out;
     }
 
     pub fn is_macho(&self) -> bool {
@@ -109,23 +447,32 @@ impl Image {
     }
 
     pub fn data_model(&self) -> DataModel {
-        match (self.info.format, self.pointer_size()) {
-            (BinaryFormat::Pe64, _) => DataModel::LLP64,
-            (BinaryFormat::Pe32, _) => DataModel::WIN32,
+        match (self.is_windows, self.pointer_size()) {
+            (true, 8) => DataModel::LLP64,
+            (true, _) => DataModel::WIN32,
+            (_, 8) => DataModel::LP64,
             (_, 4) => DataModel::ILP32,
-            _ => DataModel::LP64,
+            (_, pointer) => DataModel {
+                pointer: pointer as u8,
+                ..DataModel::ILP32
+            },
         }
     }
 
     pub fn pointer_size(&self) -> usize {
-        match self.info.format {
-            BinaryFormat::Elf32 | BinaryFormat::Pe32 | BinaryFormat::MachO32 => 4,
-            _ => 8,
-        }
+        usize::from(self.info.pointer_size)
     }
 
     pub fn is_code(&self, address: Address) -> bool {
         self.code.iter().any(|range| range.contains(&address))
+    }
+
+    /// Whether a call can lead here. Functions of other libraries have an address but no code.
+    pub fn is_callable(&self, address: Address) -> bool {
+        self.is_code(address)
+            || self.info.sections.iter().any(|s| {
+                s.name == Part::Extern.name() && (s.address..s.address + s.size).contains(&address)
+            })
     }
 
     pub fn is_mapped(&self, address: Address) -> bool {
@@ -133,6 +480,19 @@ impl Image {
             .sections
             .iter()
             .any(|s| address >= s.address && address - s.address < s.size)
+    }
+
+    /// Whether an instruction can reach something in the program from here. MIPS programs keep
+    /// the starts of 64 KB pages in their tables, which may lie outside of all sections.
+    pub fn is_near(&self, address: Address) -> bool {
+        const REACH: u64 = 0x8000;
+        let is_mips = matches!(self.info.arch, ArchKind::Mips | ArchKind::Mips64);
+        self.is_mapped(address)
+            || is_mips
+                && self.info.sections.iter().any(|s| {
+                    address.saturating_add(REACH) > s.address
+                        && address < s.address.saturating_add(s.size).saturating_add(REACH)
+                })
     }
 
     /// Bytes from `address` to the end of its mapping.
@@ -147,15 +507,23 @@ impl Image {
             .unwrap_or(&[])
     }
 
-    fn describe(path: &Path, binary_hash: String, bytes: &[u8], file: &File<'_>) -> Self {
+    fn describe(
+        path: &Path,
+        binary_hash: String,
+        bytes: &[u8],
+        file: &File<'_>,
+    ) -> CoreResult<Self> {
         let format = map_format(file);
+        let language = processor::language(file, bytes).ok_or_else(unsupported)?;
         let mut image = Self {
             info: BinaryInfo {
                 path: path.to_string_lossy().into_owned(),
                 binary_hash,
                 format,
-                arch: map_arch(file.architecture()),
-                language_id: String::new(),
+                arch: processor::arch(&language),
+                language_id: language,
+                pointer_size: if file.is_64() { 8 } else { 4 },
+                big_endian: !file.is_little_endian(),
                 image_base: file.relative_address_base(),
                 entry_point: Some(file.entry()).filter(|&entry| entry != 0),
                 is_stripped: !file
@@ -163,16 +531,11 @@ impl Image {
                     .any(|sym| sym.kind() == SymbolKind::Text && sym.is_definition()),
                 sections: Vec::new(),
                 debug_info: None,
+                slices: Vec::new(),
             },
-            bytes: Vec::new(),
-            mappings: Vec::new(),
-            code: Vec::new(),
-            seeds: BTreeMap::new(),
-            data: BTreeMap::new(),
-            imports: Vec::new(),
-            exports: Vec::new(),
-            pointers: Vec::new(),
             build_id: file.build_id().ok().flatten().map(<[u8]>::to_vec),
+            is_windows: matches!(file, File::Pe32(_) | File::Pe64(_)),
+            ..Self::empty(BinaryInfo::default())
         };
         image.add_sections(file);
         if image.is_macho() {
@@ -187,12 +550,15 @@ impl Image {
             File::MachO64(macho) => image.add_macho(macho, bytes),
             _ => image.add_elf(file),
         }
+        if let Some(entry) = image.info.entry_point {
+            image.info.entry_point = Some(image.code_address(entry));
+        }
         if let Some(entry) = image.info.entry_point
             && image.is_code(entry)
         {
             image.seed(entry, FunctionOrigin::EntryFallback, None, None);
         }
-        image
+        Ok(image)
     }
 
     /// Records a function start. The first name wins; a size is added when it was missing.
@@ -203,7 +569,17 @@ impl Image {
         symbol: Option<&str>,
         size: Option<u64>,
     ) {
-        let strip = self.strips_underscore();
+        self.seed_as(address, origin, symbol, size, self.strips_underscore());
+    }
+
+    fn seed_as(
+        &mut self,
+        address: Address,
+        origin: FunctionOrigin,
+        symbol: Option<&str>,
+        size: Option<u64>,
+        strip: bool,
+    ) {
         let seed = self.seeds.entry(address).or_insert(Seed {
             name: None,
             symbol: None,
@@ -324,6 +700,9 @@ impl Image {
 
     fn add_symbols(&mut self, file: &File<'_>) {
         let is_arm = self.info.arch == ArchKind::Arm;
+        if is_arm {
+            self.add_mapping_symbols(file);
+        }
         // Global names first: they are what the program calls itself.
         let symbols: Vec<_> = file.symbols().chain(file.dynamic_symbols()).collect();
         for globals in [true, false] {
@@ -332,12 +711,15 @@ impl Image {
                 if name.is_empty() || !symbol.is_definition() || symbol.address() == 0 {
                     continue;
                 }
-                let address = symbol.address();
-                let is_label = name.starts_with(".L") || name.starts_with("ltmp");
+                let address = self.through_descriptor(file, symbol.address());
+                let is_label = name.starts_with(".L")
+                    || is_unnamed_text(name)
+                    || name.starts_with("ltmp")
+                    || (is_arm && name.starts_with('$'));
                 match symbol.kind() {
                     _ if is_label => {}
                     SymbolKind::Text => {
-                        let address = if is_arm { address & !1 } else { address };
+                        let address = self.code_address(address);
                         if self.is_code(address) {
                             self.seed(
                                 address,
@@ -361,6 +743,46 @@ impl Image {
         }
     }
 
+    /// `$a`, `$t` and `$d` mark where ARM code, Thumb code and data start.
+    fn add_mapping_symbols(&mut self, file: &File<'_>) {
+        let mut marks: Vec<(Address, u8)> = file
+            .symbols()
+            .filter_map(|symbol| {
+                let name = symbol.name().ok()?.as_bytes();
+                let is_mark = name.first() == Some(&b'$')
+                    && matches!(name.get(1), Some(b'a' | b't' | b'd'))
+                    && matches!(name.get(2), None | Some(b'.'));
+                is_mark.then(|| (symbol.address(), name[1]))
+            })
+            .collect();
+        marks.sort_unstable();
+        for (n, &(start, kind)) in marks.iter().enumerate() {
+            if kind != b'd' {
+                self.thumb.insert(start, kind == b't');
+            } else if let Some(section) = self.code.iter().find(|r| r.contains(&start)) {
+                let end = marks
+                    .get(n + 1)
+                    .map_or(section.end, |m| m.0.min(section.end));
+                self.literals.push(start..end);
+            }
+        }
+    }
+
+    /// Function symbols of older PowerPC programs point to a record that holds the address.
+    fn through_descriptor(&self, file: &File<'_>, address: Address) -> Address {
+        if self.info.arch != ArchKind::PowerPc64 || !self.info.big_endian {
+            return address;
+        }
+        file.section_by_name(".opd")
+            .filter(|s| (s.address()..s.address() + s.size()).contains(&address))
+            .and_then(|s| {
+                let at = usize::try_from(address - s.address()).ok()?;
+                let bytes = *s.data().ok()?.get(at..)?.first_chunk::<8>()?;
+                Some(u64::from_be_bytes(bytes))
+            })
+            .unwrap_or(address)
+    }
+
     fn add_exports(&mut self, file: &File<'_>) {
         let Ok(exports) = file.exports() else { return };
         for export in exports.flatten() {
@@ -374,6 +796,11 @@ impl Image {
             if address == 0 || name.is_empty() {
                 continue;
             }
+            let address = self.through_descriptor(file, address);
+            let address = match self.is_code(address & !1) {
+                true => self.code_address(address),
+                false => address,
+            };
             if self.is_code(address) {
                 self.seed(address, FunctionOrigin::ExportTable, Some(&name), None);
             } else if self.is_mapped(address) {
@@ -420,6 +847,102 @@ impl Image {
             }
         }
         self.add_eh_frame(file);
+        match file {
+            File::Elf32(elf) => self.add_elf_details(elf, file),
+            File::Elf64(elf) => self.add_elf_details(elf, file),
+            _ => {}
+        }
+    }
+
+    /// Conventions of single processors: where their global pointer points and what is behind it.
+    fn add_elf_details<Elf: object::read::elf::FileHeader<Endian = Endianness>>(
+        &mut self,
+        elf: &object::read::elf::ElfFile<'_, Elf>,
+        file: &File<'_>,
+    ) {
+        use object::read::elf::{Dyn as _, Sym as _};
+        let endian = elf.endian();
+        let word = self.pointer_size() as u64;
+        let section = |name: &str| file.section_by_name(name).map(|s| s.address());
+        let symbol = |name: &str| {
+            file.symbols()
+                .find(|s| s.name() == Ok(name))
+                .map(|s| s.address())
+        };
+        match self.info.arch {
+            ArchKind::Riscv32 | ArchKind::Riscv64 => {
+                self.fixed
+                    .extend(symbol("__global_pointer$").map(|value| ("gp", value)));
+            }
+            ArchKind::PowerPc64 => {
+                let table = section(".got").or_else(|| section(".toc"));
+                self.fixed.extend(table.map(|value| ("r2", value + 0x8000)));
+            }
+            ArchKind::Arm => self.add_exception_index(file),
+            ArchKind::Mips | ArchKind::Mips64 => {
+                let table = elf.elf_section_table();
+                let Ok(Some((entries, _))) = table.dynamic(endian, elf.data()) else {
+                    self.fixed.extend(symbol("_gp").map(|value| ("gp", value)));
+                    return;
+                };
+                let tag = |wanted: u32| {
+                    entries
+                        .iter()
+                        .find(|e| e.d_tag(endian).0 == i64::from(wanted))
+                        .map(|e| e.d_val(endian).into())
+                };
+                const PLTGOT: u32 = 3;
+                const LOCAL_COUNT: u32 = 0x7000_000a;
+                const FIRST_SYMBOL: u32 = 0x7000_0013;
+                let (Some(got), Some(locals), Some(first)) =
+                    (tag(PLTGOT), tag(LOCAL_COUNT), tag(FIRST_SYMBOL))
+                else {
+                    return;
+                };
+                self.fixed.push(("gp", got + 0x7ff0));
+                // The rest of the table has one slot for each of the last symbols, in order.
+                let symbols = elf.elf_dynamic_symbol_table();
+                for (n, symbol) in symbols.iter().enumerate().skip(first as usize) {
+                    let slot = got + (locals + n as u64 - first) * word;
+                    let value: u64 = symbol.st_value(endian).into();
+                    if !symbol.is_undefined(endian) {
+                        self.pointers.push((slot, value));
+                        continue;
+                    }
+                    let Ok(name) = symbols.symbol_name(endian, symbol) else {
+                        continue;
+                    };
+                    if name.is_empty() {
+                        continue;
+                    }
+                    self.imports.push(ImportInfo {
+                        name: readable(&String::from_utf8_lossy(name), false),
+                        library: None,
+                        slot: Some(slot),
+                        thunk: Some(value).filter(|&value| value != 0),
+                        signature: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// ARM's unwind index has an entry for every function.
+    fn add_exception_index(&mut self, file: &File<'_>) {
+        let Some(section) = file.section_by_name(".ARM.exidx") else {
+            return;
+        };
+        let Ok(data) = section.data() else { return };
+        for (n, entry) in data.as_chunks::<8>().0.iter().enumerate() {
+            let word = u32::from_le_bytes(*entry.first_chunk().expect("eight bytes"));
+            let distance = i64::from((word << 1) as i32 >> 1);
+            let place = section.address() + n as u64 * 8;
+            let address = place.wrapping_add_signed(distance) & !1;
+            if self.is_code(address) {
+                self.seed(address, FunctionOrigin::Discovered, None, None);
+            }
+        }
     }
 
     /// Unwind tables list every compiled function, even in stripped files.
@@ -680,6 +1203,11 @@ impl Image {
     /// Finds pointers in formats that store them as plain values.
     fn collect_plain_pointers(&mut self) {
         let word = self.pointer_size();
+        if word < 4 || !self.debug.is_empty() || !self.patched.is_empty() {
+            return; // Too many numbers look like addresses, or relocations told already.
+        }
+        let is_arm = self.info.arch == ArchKind::Arm;
+        let big = self.info.big_endian;
         let is_macho = self.is_macho();
         let base = self.info.image_base;
         let mut found = Vec::new();
@@ -689,13 +1217,27 @@ impl Image {
             .iter()
             .filter(|s| s.is_readable && !s.is_executable)
         {
-            if is_macho && section.name.contains("string") {
+            // Tables for the loader and for unwinding hold distances, which look like addresses.
+            const OFFSETS: [&str; 9] = [
+                ".eh_frame",
+                ".gcc_except",
+                ".gnu",
+                ".dyn",
+                ".rel",
+                ".note",
+                ".hash",
+                ".ARM",
+                ".MIPS",
+            ];
+            let is_offsets = OFFSETS.iter().any(|name| section.name.starts_with(name))
+                && section.name != ".dynamic";
+            if is_offsets || (is_macho && section.name.contains("string")) {
                 continue;
             }
             let data = self.slice(section.address);
             let len = usize::try_from(section.size).unwrap_or(0).min(data.len());
             for (n, chunk) in data[..len].chunks_exact(word).enumerate() {
-                let Some(raw) = read_pointer(chunk, word).filter(|&raw| raw != 0) else {
+                let Some(raw) = read_pointer(chunk, word, big).filter(|&raw| raw != 0) else {
                     continue;
                 };
                 let target = if is_macho && word == 8 {
@@ -704,6 +1246,7 @@ impl Image {
                     Some(raw)
                 };
                 if let Some(target) = target
+                    && !(is_arm && target % 2 == 1 && !self.is_code(target))
                     && self.is_mapped(target)
                 {
                     found.push((section.address + (n * word) as u64, target));
@@ -711,14 +1254,31 @@ impl Image {
             }
         }
         self.pointers.extend(found);
+        if is_arm {
+            let pointers = std::mem::take(&mut self.pointers);
+            self.pointers = pointers
+                .into_iter()
+                .map(|(slot, target)| match self.is_code(target) {
+                    // An odd pointer into code is a Thumb function.
+                    true => (slot, target & !1),
+                    false => (slot, target),
+                })
+                .collect();
+        }
         self.pointers.sort_unstable();
         self.pointers.dedup_by_key(|(slot, _)| *slot);
     }
 }
 
-fn read_pointer(bytes: &[u8], size: usize) -> Option<Address> {
+fn unsupported() -> CoreError {
+    CoreError::LoadFailed("Mirage cannot read programs for this processor yet".into())
+}
+
+fn read_pointer(bytes: &[u8], size: usize, big: bool) -> Option<Address> {
     let bytes = bytes.get(..size)?;
     Some(match size {
+        4 if big => u64::from(u32::from_be_bytes(bytes.try_into().ok()?)),
+        _ if big => u64::from_be_bytes(bytes.try_into().ok()?),
         4 => u64::from(u32::from_le_bytes(bytes.try_into().ok()?)),
         _ => u64::from_le_bytes(bytes.try_into().ok()?),
     })
@@ -734,6 +1294,14 @@ fn macho_pointer(raw: u64, base: Address) -> Option<Address> {
 }
 
 /// The offsets in `LC_FUNCTION_STARTS`.
+/// Compilers number string literals: `$.str.1`, `l_.str`, `.L.str.2`.
+pub fn is_unnamed_text(name: &str) -> bool {
+    name.trim_start_matches(['$', '.', 'L', 'l', '_'])
+        .strip_prefix("str")
+        .is_some_and(|rest| rest.bytes().all(|b| b == b'.' || b.is_ascii_digit()))
+        && name.contains(".str")
+}
+
 fn uleb_deltas(bytes: &[u8]) -> Vec<u64> {
     let mut out = Vec::new();
     let (mut value, mut shift) = (0u64, 0);
@@ -749,6 +1317,20 @@ fn uleb_deltas(bytes: &[u8]) -> Vec<u64> {
         }
     }
     out
+}
+
+/// The processors a universal binary has code for. Empty for other files.
+fn slices(bytes: &[u8]) -> Vec<ArchKind> {
+    fn kinds<F: FatArch>(arches: &[F]) -> Vec<ArchKind> {
+        arches.iter().map(|a| map_arch(a.architecture())).collect()
+    }
+    if let Ok(fat) = MachOFatFile32::parse(bytes) {
+        kinds(fat.arches())
+    } else if let Ok(fat) = MachOFatFile64::parse(bytes) {
+        kinds(fat.arches())
+    } else {
+        Vec::new()
+    }
 }
 
 /// The part of a universal binary for `arch`, or its first part. `None` for thin files.

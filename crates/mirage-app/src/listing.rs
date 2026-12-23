@@ -270,6 +270,7 @@ mod tests {
                 bytes: vec![0],
                 mnemonic: mnemonic.to_string(),
                 operands: operands.to_string(),
+                known_flow: None,
             })
             .collect()
     }

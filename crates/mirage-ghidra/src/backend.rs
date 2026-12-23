@@ -3,14 +3,15 @@
 //! Symbols are declared lazily. Before a function is decompiled, everything it refers to is
 //! looked up and declared, so opening a program costs the same with and without debug information.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ghidra_decompiler::address::{Address as GhidraAddress, Range};
 use ghidra_decompiler::architecture::{Architecture, ELEM_READONLY};
 use ghidra_decompiler::database::{Database, ScopeId, Symbol, SymbolId};
 use ghidra_decompiler::error::{Error, Result};
-use ghidra_decompiler::fspec::{FuncProto, PrototypePieces};
+use ghidra_decompiler::fspec::{EffectRecord, FuncProto, PrototypePieces};
 use ghidra_decompiler::funcdata::Funcdata;
+use ghidra_decompiler::globalcontext::TrackedContext;
 use ghidra_decompiler::marshal::{Decoder as _, ElementId, XmlDecode};
 use ghidra_decompiler::op::{OpId, PcodeOp};
 use ghidra_decompiler::opcodes::OpCode;
@@ -20,11 +21,14 @@ use ghidra_decompiler::program::{Program, SymbolLoading};
 use ghidra_decompiler::types::{TypeFactory, TypeField, TypeId, TypeMetatype};
 use ghidra_decompiler::varnode::Varnode;
 use mirage_core::{
-    Address, CType, CodeLine, CodeToken, CoreError, CoreResult, DataModel, Decompilation, FuncSig,
-    LocalVar, Param, TokenKind, TypeKind, TypeLibrary,
+    Address, ArchKind, CType, CodeLine, CodeToken, CoreError, CoreResult, DataModel, Decompilation,
+    FuncSig, LocalVar, Param, TokenKind, TypeKind, TypeLibrary,
 };
 
+use crate::image::Image;
+use crate::lift::Lifter;
 use crate::markup::{self, Node};
+use crate::sweep::Conventions;
 
 /// A variable at a fixed offset from the stack pointer on entry.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,9 +67,44 @@ pub trait Surroundings {
     fn text_at(&self, address: Address) -> Option<String>;
 }
 
+/// Processors with separate memories for code and data. ELF files put the data this far up.
+fn data_bias(arch: ArchKind) -> u64 {
+    match arch {
+        ArchKind::Avr => 0x80_0000,
+        _ => 0,
+    }
+}
+
+fn own_address(arch: ArchKind) -> Option<&'static str> {
+    match arch {
+        ArchKind::Mips | ArchKind::Mips64 => Some("t9"),
+        ArchKind::PowerPc64 => Some("r12"),
+        _ => None,
+    }
+}
+
+/// Where startup code puts `main` for the C library: a register, and the offset in the table that
+/// the register points to on processors that pass a table.
+fn main_register(arch: ArchKind) -> Option<(&'static str, Option<u64>)> {
+    Some(match arch {
+        ArchKind::Arm => ("r0", None),
+        ArchKind::Aarch64 => ("x0", None),
+        ArchKind::Mips | ArchKind::Mips64 => ("a0", None),
+        ArchKind::Riscv32 | ArchKind::Riscv64 => ("a0", None),
+        ArchKind::LoongArch32 | ArchKind::LoongArch64 => ("a0", None),
+        ArchKind::Sparc | ArchKind::Sparc64 => ("o0", None),
+        ArchKind::SuperH => ("r4", None),
+        ArchKind::PowerPc => ("r8", Some(4)),
+        ArchKind::PowerPc64 => ("r8", Some(8)),
+        _ => return None,
+    })
+}
+
 pub struct Backend {
     program: Program,
     model: DataModel,
+    data_bias: u64,
+    own_register: Option<&'static str>,
     types: TypeLibrary,
     lowered: HashMap<String, TypeId>,
     functions: HashMap<Address, SymbolId>,
@@ -76,14 +115,96 @@ pub struct Backend {
     debug_locals: HashMap<Address, Vec<SymbolId>>,
 }
 
-impl Backend {
-    pub fn new(name: &str, image: Vec<u8>, model: DataModel, full: bool) -> CoreResult<Self> {
-        let loading = if full {
-            SymbolLoading::Full
-        } else {
-            SymbolLoading::Loader
+/// The file as memory looks once the program runs: with relocated pointers. The decompiler sees
+/// through tables of addresses that way.
+fn settled(image: &Image) -> Vec<u8> {
+    let mut bytes = image.bytes.clone();
+    let size = image.pointer_size();
+    let place = |address: Address| {
+        let mapping = image
+            .mappings
+            .iter()
+            .find(|m| m.address.contains(&address))?;
+        Some(mapping.file.start + (address - mapping.address.start) as usize)
+    };
+    let mut put = |address: Address, value: u64, size: usize| {
+        if let Some(target) = place(address).and_then(|at| bytes.get_mut(at..at + size)) {
+            let number = value.to_be_bytes();
+            target.copy_from_slice(&number[8 - size..]);
+            if !image.info.big_endian {
+                target.reverse();
+            }
+        }
+    };
+    for &(slot, target) in &image.pointers {
+        if (1..=8).contains(&size) && image.number(slot, size) != Some(target) {
+            put(slot, target, size);
+        }
+    }
+    if image.info.arch == ArchKind::PowerPc64 {
+        // Calls into other libraries are followed by an instruction that restores the pointer to
+        // the program's own data. It never changes from a function's point of view.
+        const RESTORE: [u64; 2] = [0xe841_0018, 0xe841_0028]; // ld r2, 24(r1) and 40(r1)
+        const NOTHING: u64 = 0x6000_0000;
+        for range in &image.code {
+            for at in (range.start..range.end).step_by(4) {
+                if image
+                    .number(at, 4)
+                    .is_some_and(|word| RESTORE.contains(&word))
+                {
+                    put(at, NOTHING, 4);
+                }
+            }
+        }
+    }
+    hide_unloaded_sections(&mut bytes);
+    bytes
+}
+
+/// Sections that never reach memory, such as debug information, claim address zero. The decompiler
+/// takes that literally, and large ones would cover the program.
+fn hide_unloaded_sections(bytes: &mut [u8]) {
+    use object::elf::{FileHeader32, FileHeader64, SHF_ALLOC};
+    use object::read::elf::{FileHeader, SectionHeader};
+
+    fn unloaded<Elf: FileHeader<Endian = object::Endianness>>(bytes: &[u8]) -> Option<Vec<usize>> {
+        let elf = Elf::parse(bytes).ok()?;
+        let endian = elf.endian().ok()?;
+        let names = usize::from(elf.e_shstrndx(endian).0);
+        let start: u64 = elf.e_shoff(endian).into();
+        let step = usize::from(elf.e_shentsize(endian));
+        let sections = elf.section_headers(endian, bytes).ok()?;
+        let is_hidden = |(n, section): &(usize, &Elf::SectionHeader)| {
+            *n != names && !section.sh_flags(endian).contains(SHF_ALLOC)
         };
-        let program = Program::from_image_with(name, image, None, loading).map_err(|err| {
+        let hidden = sections.iter().enumerate().filter(is_hidden);
+        Some(hidden.map(|(n, _)| start as usize + n * step).collect())
+    }
+
+    let wide = bytes
+        .get(..5)
+        .is_some_and(|b| b.starts_with(b"\x7fELF") && b[4] == 2);
+    let headers = match wide {
+        true => unloaded::<FileHeader64<object::Endianness>>(bytes),
+        false => unloaded::<FileHeader32<object::Endianness>>(bytes),
+    };
+    let size = if wide { 64 } else { 40 };
+    for at in headers.into_iter().flatten() {
+        if let Some(header) = bytes.get_mut(at..at + size) {
+            header.fill(0);
+        }
+    }
+}
+
+impl Backend {
+    pub fn new(name: &str, image: &Image) -> CoreResult<Self> {
+        let language = image.info.language_id.as_str();
+        let bytes = settled(image);
+        let program = match image.flat {
+            Some(base) => Program::from_raw_bytes(bytes, language, base),
+            None => Program::from_image_with(name, bytes, Some(language), SymbolLoading::Loader),
+        };
+        let program = program.map_err(|err| {
             CoreError::LoadFailed(format!(
                 "the decompiler cannot load '{name}': {}",
                 err.explain()
@@ -91,7 +212,9 @@ impl Backend {
         })?;
         let mut backend = Self {
             program,
-            model,
+            data_bias: data_bias(image.info.arch),
+            own_register: own_address(image.info.arch),
+            model: image.data_model(),
             types: TypeLibrary::default(),
             lowered: HashMap::new(),
             functions: HashMap::new(),
@@ -101,15 +224,102 @@ impl Backend {
             debug_locals: HashMap::new(),
         };
         guard(0, || backend.configure())?;
+        guard(0, || backend.set_modes(image))?;
         Ok(backend)
+    }
+
+    /// Tells the decoder which code is Thumb and which registers never change.
+    fn set_modes(&mut self, image: &Image) -> Result<()> {
+        let modes: Vec<(GhidraAddress, u32)> = image
+            .thumb
+            .iter()
+            .map(|(&address, &thumb)| Ok((self.code_address(address)?, u32::from(thumb))))
+            .collect::<Result<_>>()?;
+        let glb = self.arch();
+        let Some(context) = glb.context.clone() else {
+            return Ok(());
+        };
+        let mut context = context.lock().unwrap_or_else(|e| e.into_inner());
+        for (address, thumb) in modes {
+            context.set_variable("TMode", &address, thumb)?;
+        }
+        let translate = glb.translator()?;
+        let mut hidden = Vec::new();
+        for (name, value) in &image.fixed {
+            if let Ok(loc) = translate.get_register(name) {
+                let val = *value;
+                hidden.extend(loc.space.clone().map(|space| (space, loc.offset, loc.size)));
+                context
+                    .get_tracked_default()
+                    .push(TrackedContext { loc, val });
+            }
+        }
+        drop(context);
+        // Otherwise every function would begin by assigning them, as if they were variables.
+        let scope = self.global_scope()?;
+        for (space, first, size) in hidden {
+            let last = first + u64::from(size) - 1;
+            let symbols = self.arch().symboltab_mut()?;
+            symbols.remove_range(scope, &space, first, last);
+        }
+        Ok(())
+    }
+
+    /// The scanner's view of this processor.
+    #[allow(clippy::mutable_key_type)] // The map is what the decompiler hands out.
+    pub fn lifter(&mut self, image: &Image) -> Option<(Lifter, Conventions)> {
+        let mut lifter = Lifter::new(&mut self.program, self.data_bias)?;
+        let is_power = matches!(image.info.arch, ArchKind::PowerPc | ArchKind::PowerPc64);
+        if is_power && !image.info.language_id.contains("VLE") {
+            // The decoder also knows a compact encoding that these files do not use.
+            lifter.step = 4;
+        }
+        let glb = self.program.architecture();
+        let mut kept = BTreeSet::new();
+        let mut registers = BTreeMap::new();
+        glb.translator().ok()?.get_all_registers(&mut registers);
+        if let Some(model) = glb.defaultfp {
+            for var in registers.keys() {
+                let Some(space) = &var.space else { continue };
+                let at = GhidraAddress::new(space.clone(), var.offset);
+                let effect = glb.proto_models[model].has_effect(&at, var.size as i32);
+                if effect == EffectRecord::UNAFFECTED {
+                    kept.insert((space.get_index(), var.offset));
+                }
+            }
+        }
+        let fixed = image.fixed.iter();
+        let conventions = Conventions {
+            kept,
+            fixed: fixed
+                .filter_map(|(name, value)| Some((lifter.register(name)?, *value)))
+                .collect(),
+            own: own_address(image.info.arch).and_then(|name| lifter.register(name)),
+            main: main_register(image.info.arch)
+                .and_then(|(name, table)| Some((lifter.register(name)?, table))),
+        };
+        Some((lifter, conventions))
+    }
+
+    /// Position-independent code of some processors finds its data from where the function is.
+    fn set_own_address(&mut self, address: Address) -> Result<()> {
+        let Some(name) = self.own_register else {
+            return Ok(());
+        };
+        let (start, end) = (self.code_address(address)?, self.code_address(address + 1)?);
+        let glb = self.arch();
+        let loc = glb.translator()?.get_register(name)?;
+        if let Some(context) = glb.context.clone() {
+            let mut context = context.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tracked = context.get_tracked_default().clone();
+            tracked.push(TrackedContext { loc, val: address });
+            *context.create_set(&start, &end) = tracked;
+        }
+        Ok(())
     }
 
     pub fn program(&self) -> &Program {
         &self.program
-    }
-
-    pub fn program_mut(&mut self) -> &mut Program {
-        &mut self.program
     }
 
     /// Replaces the known types. Call before anything is declared.
@@ -205,6 +415,7 @@ impl Backend {
     }
 
     fn data_address(&mut self, address: Address) -> Result<GhidraAddress> {
+        let address = address.wrapping_sub(self.data_bias);
         let space = self
             .arch()
             .manager
@@ -229,6 +440,7 @@ impl Backend {
     }
 
     fn declare_function_inner(&mut self, address: Address, facts: &FunctionFacts) -> Result<()> {
+        self.set_own_address(address)?;
         let scope = self.global_scope()?;
         let symbol = match self.functions.get(&address) {
             Some(&symbol) => {
@@ -366,7 +578,8 @@ impl Backend {
         let Some(space) = start.get_space() else {
             return Ok(());
         };
-        let range = Range::new(space.clone(), address, address + size.max(1) - 1);
+        let first = start.get_offset();
+        let range = Range::new(space.clone(), first, first + size.max(1) - 1);
         let glb = self.arch();
         let manager = glb.manager.clone();
         let symbols = glb.symboltab_mut()?;
@@ -634,9 +847,30 @@ impl Backend {
         &mut self,
         address: Address,
         edits: &LocalEdits,
+        leaves: &[Address],
         around: &dyn Surroundings,
     ) -> CoreResult<Decompilation> {
-        guard(address, || self.decompile_inner(address, edits, around))
+        guard(address, || {
+            self.mark_tail_calls(address, leaves)?;
+            self.decompile_inner(address, edits, around)
+        })
+    }
+
+    /// Jumps to other functions are calls that return right after.
+    fn mark_tail_calls(&mut self, address: Address, leaves: &[Address]) -> Result<()> {
+        let Some(&symbol) = self.functions.get(&address) else {
+            return Ok(());
+        };
+        let sites = leaves
+            .iter()
+            .map(|&at| self.code_address(at))
+            .collect::<Result<Vec<_>>>()?;
+        self.arch().with_function(symbol, |fd, _| {
+            for site in &sites {
+                fd.get_override().insert_flow_override(site, "callreturn")?;
+            }
+            Ok(())
+        })
     }
 
     fn decompile_inner(

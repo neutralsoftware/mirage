@@ -17,6 +17,9 @@ pub enum Flow {
 
 impl Instruction {
     pub fn flow(&self) -> Flow {
+        if let Some(flow) = self.known_flow {
+            return flow;
+        }
         let mnemonic = self.mnemonic.trim().to_ascii_lowercase();
         let target = || direct_target(&self.operands);
         match mnemonic.as_str() {
@@ -145,6 +148,7 @@ mod tests {
                 bytes: vec![0],
                 mnemonic: mnemonic.into(),
                 operands: operands.into(),
+                known_flow: None,
             })
             .collect()
     }

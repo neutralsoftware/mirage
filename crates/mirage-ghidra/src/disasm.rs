@@ -2,174 +2,176 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use ghidra_decompiler::program::Program;
-use mirage_core::{CoreError, CoreResult, Instruction};
+use mirage_core::{CoreError, CoreResult, Flow, Instruction};
+
+use crate::lift::{self, Lifter, Op};
 
 const MAX_PADDING_AFTER_RET: usize = 16;
 const MAX_FORWARD_BRANCH_SPAN: u64 = 0x10_000;
 
+/// Decodes instructions one at a time, with where they lead when the text alone does not tell.
+pub struct Reader<'a> {
+    program: &'a Program,
+    lifter: Option<&'a Lifter>,
+    ops: Vec<Op>,
+    /// Branch whose delay slot comes next. Execution leaves after that instruction.
+    delayed: Option<Flow>,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(program: &'a Program, lifter: Option<&'a Lifter>) -> Self {
+        Self {
+            program,
+            lifter,
+            ops: Vec::new(),
+            delayed: None,
+        }
+    }
+
+    /// Whether the instruction leaves for somewhere else without a condition.
+    pub fn is_jump(&mut self, addr: u64) -> bool {
+        if let Some(lifter) = self.lifter {
+            return lifter
+                .read(addr, &mut self.ops)
+                .is_some_and(|n| matches!(lift::flow(&self.ops, addr + n), Flow::Jump(_)));
+        }
+        self.read(addr)
+            .is_ok_and(|instruction| matches!(instruction.flow(), Flow::Jump(_)))
+    }
+
+    fn read(&mut self, addr: u64) -> CoreResult<Instruction> {
+        let raw = self
+            .program
+            .disassemble(addr, 1)
+            .ok()
+            .and_then(|mut batch| batch.pop())
+            .filter(|raw| raw.length > 0)
+            .ok_or_else(|| CoreError::AnalysisFailed {
+                addr,
+                message: "there is no instruction here".into(),
+            })?;
+        let mut known_flow = self.delayed.take();
+        if known_flow.is_none()
+            && let Some(lifter) = self.lifter
+            && let Some(length) = lifter.read(addr, &mut self.ops)
+        {
+            let flow = lift::flow(&self.ops, addr + length);
+            let has_slot = length > raw.length as u64;
+            known_flow = Some(match flow {
+                Flow::Jump(_) | Flow::Branch(_) | Flow::Stop if has_slot => {
+                    self.delayed = Some(flow);
+                    Flow::Next
+                }
+                flow => flow,
+            });
+        }
+        Ok(Instruction {
+            address: raw.address,
+            bytes: raw.bytes,
+            mnemonic: raw.mnemonic,
+            operands: raw.operands,
+            known_flow,
+        })
+    }
+}
+
+fn end_of(instruction: &Instruction) -> u64 {
+    instruction
+        .address
+        .saturating_add(instruction.bytes.len() as u64)
+}
+
+/// One function: up to `end` when that is known, otherwise as far as control flow leads.
 pub fn disassemble_bounded(
-    program: &Program,
+    mut reader: Reader<'_>,
     addr: u64,
     count: usize,
+    end: Option<u64>,
     known_fn_starts: &BTreeSet<u64>,
     code_ranges: &[Range<u64>],
 ) -> CoreResult<Vec<Instruction>> {
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-
-    let mut out = Vec::new();
+    let mut out: Vec<Instruction> = Vec::new();
     let mut cursor = addr;
     let mut max_branch_target = addr;
 
     while out.len() < count {
-        if !out.is_empty() {
-            if known_fn_starts.contains(&cursor) {
-                break;
-            }
-            if !code_ranges.is_empty() && !in_code_ranges(cursor, code_ranges) {
-                break;
-            }
-        }
-
-        let Some(raw) = decode_one(program, cursor, out.is_empty())? else {
+        if !out.is_empty()
+            && (known_fn_starts.contains(&cursor)
+                || !in_code_ranges(cursor, code_ranges)
+                || end.is_some_and(|end| cursor >= end))
+        {
             break;
+        }
+        let instruction = match reader.read(cursor) {
+            Ok(instruction) => instruction,
+            Err(err) if out.is_empty() => return Err(err),
+            Err(_) => break,
         };
-        let length = raw.length;
-        if length == 0 {
-            break;
-        }
-        let next_cursor = raw.address.saturating_add(length as u64);
-        if is_conditional_branch(&raw.mnemonic)
-            && let Some(target) = parse_hex_target(&raw.operands)
-            && target > raw.address
-            && target.saturating_sub(raw.address) <= MAX_FORWARD_BRANCH_SPAN
-            && !has_fn_start_between(known_fn_starts, raw.address, target)
+        let at = instruction.address;
+        let target = match instruction.known_flow {
+            Some(Flow::Branch(target)) => target,
+            Some(_) => None,
+            None if is_conditional_branch(&instruction.mnemonic) => {
+                parse_hex_target(&instruction.operands)
+            }
+            None => None,
+        };
+        if let Some(target) = target
+            && target > at
+            && target - at <= MAX_FORWARD_BRANCH_SPAN
+            && !has_fn_start_between(known_fn_starts, at, target)
         {
             max_branch_target = max_branch_target.max(target);
         }
+        let is_ret = match instruction.known_flow {
+            Some(flow) => flow == Flow::Stop,
+            None => is_return_mnemonic(&instruction.mnemonic),
+        };
+        cursor = end_of(&instruction);
+        out.push(instruction);
 
-        let is_ret = is_return_mnemonic(&raw.mnemonic);
-        out.push(Instruction {
-            address: raw.address,
-            bytes: raw.bytes,
-            mnemonic: raw.mnemonic,
-            operands: raw.operands,
-        });
-        cursor = next_cursor;
-
-        if is_ret && cursor > max_branch_target {
-            consume_alignment_padding(
-                program,
-                &mut cursor,
-                count,
-                known_fn_starts,
-                code_ranges,
-                &mut out,
-            );
+        if is_ret && cursor > max_branch_target && end.is_none() {
+            let mut padded = 0;
+            while padded < MAX_PADDING_AFTER_RET
+                && out.len() < count
+                && !known_fn_starts.contains(&cursor)
+                && in_code_ranges(cursor, code_ranges)
+                && let Ok(next) = reader.read(cursor)
+                && is_padding_instruction(&next.mnemonic, &next.operands)
+            {
+                cursor = end_of(&next);
+                out.push(next);
+                padded += 1;
+            }
             break;
         }
     }
-
     Ok(out)
 }
 
 pub fn disassemble_unbounded(
-    program: &Program,
+    mut reader: Reader<'_>,
     addr: u64,
     count: usize,
     code_ranges: &[Range<u64>],
 ) -> CoreResult<Vec<Instruction>> {
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-
-    let mut out = Vec::new();
+    let mut out: Vec<Instruction> = Vec::new();
     let mut cursor = addr;
-
-    while out.len() < count {
-        if !out.is_empty() && !code_ranges.is_empty() && !in_code_ranges(cursor, code_ranges) {
-            break;
+    while out.len() < count && (out.is_empty() || in_code_ranges(cursor, code_ranges)) {
+        match reader.read(cursor) {
+            Ok(instruction) => {
+                cursor = end_of(&instruction);
+                out.push(instruction);
+            }
+            Err(err) if out.is_empty() => return Err(err),
+            Err(_) => break,
         }
-        let Some(raw) = decode_one(program, cursor, out.is_empty())? else {
-            break;
-        };
-        if raw.length == 0 {
-            break;
-        }
-        cursor = raw.address.saturating_add(raw.length as u64);
-        out.push(Instruction {
-            address: raw.address,
-            bytes: raw.bytes,
-            mnemonic: raw.mnemonic,
-            operands: raw.operands,
-        });
     }
-
     Ok(out)
 }
 
-fn decode_one(
-    program: &Program,
-    addr: u64,
-    fail_on_err: bool,
-) -> CoreResult<Option<ghidra_decompiler::program::Instruction>> {
-    match program.disassemble(addr, 1) {
-        Ok(mut batch) => {
-            if batch.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(batch.remove(0)))
-            }
-        }
-        Err(err) => {
-            if fail_on_err {
-                Err(CoreError::AnalysisFailed {
-                    addr,
-                    message: err.explain().to_string(),
-                })
-            } else {
-                Ok(None)
-            }
-        }
-    }
-}
-
-fn consume_alignment_padding(
-    program: &Program,
-    cursor: &mut u64,
-    count: usize,
-    known_fn_starts: &BTreeSet<u64>,
-    code_ranges: &[Range<u64>],
-    out: &mut Vec<Instruction>,
-) {
-    let mut padded = 0;
-    while padded < MAX_PADDING_AFTER_RET && out.len() < count {
-        if known_fn_starts.contains(cursor) {
-            break;
-        }
-        if !code_ranges.is_empty() && !in_code_ranges(*cursor, code_ranges) {
-            break;
-        }
-        let Ok(Some(raw)) = decode_one(program, *cursor, false) else {
-            break;
-        };
-        if raw.length == 0 || !is_padding_instruction(&raw.mnemonic, &raw.operands) {
-            break;
-        }
-        *cursor = raw.address.saturating_add(raw.length as u64);
-        out.push(Instruction {
-            address: raw.address,
-            bytes: raw.bytes,
-            mnemonic: raw.mnemonic,
-            operands: raw.operands,
-        });
-        padded += 1;
-    }
-}
-
 fn in_code_ranges(addr: u64, code_ranges: &[Range<u64>]) -> bool {
-    code_ranges.iter().any(|range| range.contains(&addr))
+    code_ranges.is_empty() || code_ranges.iter().any(|range| range.contains(&addr))
 }
 
 fn has_fn_start_between(known_fn_starts: &BTreeSet<u64>, start: u64, end: u64) -> bool {

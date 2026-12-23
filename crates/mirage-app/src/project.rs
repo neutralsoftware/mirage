@@ -308,16 +308,26 @@ pub fn format_name(format: BinaryFormat) -> &'static str {
         BinaryFormat::Elf64 => "ELF 64-bit",
         BinaryFormat::MachO32 => "Mach-O 32-bit",
         BinaryFormat::MachO64 => "Mach-O 64-bit",
-        _ => "Binary",
+        BinaryFormat::Object => "Object file",
+        BinaryFormat::Archive => "Static library",
+        BinaryFormat::Raw => "Raw binary",
+        BinaryFormat::Unknown => "Binary",
     }
 }
 
 pub fn arch_name(info: &BinaryInfo) -> String {
-    match info.arch {
-        ArchKind::X86 => "x86".into(),
-        ArchKind::X86_64 => "x86-64".into(),
-        ArchKind::Aarch64 => "arm64".into(),
-        other => format!("{other:?}").to_lowercase(),
+    let name = match info.arch {
+        ArchKind::Other | ArchKind::Unknown => info.language_id.split(':').next().unwrap_or(""),
+        arch => arch.name(),
+    };
+    let is_mixed = !matches!(
+        info.arch,
+        ArchKind::X86 | ArchKind::X86_64 | ArchKind::Sparc | ArchKind::Sparc64 | ArchKind::M68k
+    );
+    if info.big_endian && is_mixed {
+        format!("{name}, big endian")
+    } else {
+        name.to_string()
     }
 }
 
