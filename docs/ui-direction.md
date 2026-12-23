@@ -4,7 +4,7 @@ Mirage is quiet, so that the code stands out.
 
 - **No accent color.** Surfaces, text and buttons are shades of one gray. Color is only used where it carries meaning: syntax, taken and untaken jumps, warnings. Every color is in `theme.rs`, in a light and a dark variant.
 - **Text is the drawing material.** The mark, the graphs and the call tree are made of characters in Geist Mono. A graph on screen is the same graph that **Copy as text** copies.
-- **Two typefaces.** Geist for the interface, Geist Mono for code and addresses. Geist Pixel is only for the name on the start page and the site. All are inside the program, so they look the same on every system.
+- **Two typefaces.** Geist for the interface, Geist Mono for code and addresses. Geist Pixel is only for the name on the start page and for the titles of the guide and the site. All are inside the program, so they look the same on every system.
 - **Hairlines instead of boxes.** Panes are split by one thin line. Only things that float, such as the search and dialogs, have a border and a shadow.
 - **One way in.** Everything can be found with Cmd K. A key that does the same is shown next to it.
 - **Short words.** Buttons say what they do. A screen without content says what to do next.
