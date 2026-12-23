@@ -13,7 +13,8 @@ def inline(text):
     text = html.escape(text, quote=False)
     text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
-    return re.sub(r"\bCmd (\S)", r"<kbd>⌘\1</kbd>", text)
+    text = re.sub(r"\bCmd Shift (\w+)", r"<kbd>⇧⌘\1</kbd>", text)
+    return re.sub(r"\bCmd (\w+|\S)", r"<kbd>⌘\1</kbd>", text)
 
 
 def block(text):
@@ -27,6 +28,8 @@ def block(text):
         rows = [[inline(c.strip()) for c in line.strip("|").split("|")] for line in lines]
         cells = lambda row, tag: "<tr>" + "".join(f"<{tag}>{c}</{tag}>" for c in row) + "</tr>"
         return "<table>" + "\n".join([cells(rows[0], "th")] + [cells(r, "td") for r in rows[2:]]) + "</table>"
+    if text.startswith("- "):
+        return "<ul>" + "".join(f"<li>{inline(l[2:])}</li>" for l in lines) + "</ul>"
     if re.match(r"\d+\. ", text):
         return "<ol>" + "".join(f"<li>{inline(l.split('. ', 1)[1])}</li>" for l in lines) + "</ol>"
     return f"<p>{inline(' '.join(lines))}</p>"
@@ -46,8 +49,8 @@ main {{ max-width: 720px; padding: 32px 0 72px }}
 h1 {{ font: 400 40px/1.2 "Geist Pixel", monospace; letter-spacing: 0; margin-bottom: 20px }}
 h2 {{ font-size: 23px; margin: 52px 0 12px }}
 p, li {{ color: var(--ink) }}
-p, ol, pre, table {{ margin: 0 0 16px }}
-ol {{ padding-left: 1.4em }} li {{ margin-bottom: 8px }}
+p, ol, ul, pre, table {{ margin: 0 0 16px }}
+ol, ul {{ padding-left: 1.4em }} li {{ margin-bottom: 8px }}
 code {{ font-size: .9em }} kbd {{ font: inherit; font-weight: 600 }}
 table {{ border-collapse: collapse; width: 100% }}
 th {{ text-align: left; font-weight: 400; color: var(--soft) }}

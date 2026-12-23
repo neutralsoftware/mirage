@@ -49,7 +49,7 @@ main { padding-bottom: 72px }
 
 <picture>
 <source srcset="app-dark.webp" media="(prefers-color-scheme: dark)">
-<img class="shot" src="app-light.webp" width="2000" height="1267" alt="Mirage with the main function of a small program: assembly on the left, the same function as C on the right, and its variables and references beside them.">
+<img class="shot" src="app-light.webp" width="2000" height="1250" alt="Mirage with the main function of a small program: assembly on the left, the same function as C on the right, and its variables and references beside them.">
 </picture>
 
 <section>
@@ -125,16 +125,24 @@ main { padding-bottom: 72px }
 </section>
 
 <section>
+<h2>Watch it run</h2>
+<p>Set a breakpoint in the C code and press F5. Changed registers light up, and the call stack leads back to every caller. Mirage debugs programs on this computer, on another one, in an emulator or on a board.</p>
+<img class="shot" src="debugger.webp" width="2000" height="1250" loading="lazy" alt="Mirage stopped at a breakpoint in a function: the current instruction and the line of C are marked, with call stack, registers and breakpoints on the right.">
+</section>
+
+<section>
 <h2>Made for long sessions</h2>
 <dl>
 <dt>One search box</dt><dd>Press ⌘K to find functions, strings, types and commands.</dd>
 <dt>Edits everywhere at once</dt><dd>Rename a function, give a variable a type or import a C header. Every use changes, and everything can be undone.</dd>
-<dt>AI that asks first</dt><dd>Your own Codex, Claude Code or Antigravity account can suggest names, types and comments. Nothing changes until you accept it. Other agents connect over MCP.</dd>
-<dt>Your files stay yours</dt><dd>Programs are read, never run or changed. Your work is saved in a file next to them.</dd>
+<dt>Libraries included</dt><dd>Open DLLs, static libraries and frameworks, follow an import into them, and recognize their functions in stripped programs.</dd>
+<dt>Patches you can undo</dt><dd>Change an instruction, see the new C code at once and save a patched copy.</dd>
+<dt>AI that asks first</dt><dd>Codex, Claude or Antigravity explores the program with you, on your own account. It suggests names, types and patches. Nothing changes until you accept it.</dd>
+<dt>Your files stay yours</dt><dd>Programs are never changed, and only run when you debug them. Your work is saved in a file next to them.</dd>
 </dl>
 </section>
 </main>
-<footer><span>Reads PE, ELF and Mach-O for x86, x86-64 and ARM64.</span><a href="guide.html">Getting started</a></footer>
+<footer><span>Reads PE, ELF, Mach-O and firmware for x86, ARM, MIPS, PowerPC, RISC-V and more.</span><a href="guide.html">Getting started</a></footer>
 <script>
 // The same scene as on the start page of the app, see crates/mirage-app/src/art.rs.
 const RIDGE = [[.06, .60], [.31, .14], [.50, .42], [.69, .14], [.94, .60]]

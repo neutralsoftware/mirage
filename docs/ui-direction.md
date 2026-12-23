@@ -16,9 +16,10 @@ Two peaks above a horizon and their reflection, which breaks up like a mirage ov
 ## The window
 
 - **Title bar:** back and forward, the search and the main actions. Mirage draws it itself, also on Windows, where it includes the caption buttons.
+- **Strip:** the whole program in one line. Shades tell code, library functions, data and text apart, and a mark shows where you are.
 - **Left:** every function, with a filter.
 - **Middle:** the open view, usually assembly next to C.
-- **Right:** details of what is selected.
+- **Right:** details of what is selected, a conversation with an assistant, or the debugger.
 - **Bottom:** where you are.
 
 Narrow windows drop the side panes first. Long names end in an ellipsis.

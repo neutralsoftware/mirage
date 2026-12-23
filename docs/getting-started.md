@@ -1,12 +1,19 @@
 # Getting started with Mirage
 
-Mirage shows you what a compiled program does. It reads Windows, Linux and macOS programs, turns machine code back into C and lets you name and annotate what you find. It never runs the program.
+Mirage shows you what a compiled program does. It reads Windows, Linux and macOS programs, turns machine code back into C and lets you name and annotate what you find. A program only runs when you debug it.
 
 ## Open a program
 
 Drop a file on the window, press Cmd O, or paste a path into the search field. No file at hand? Choose **Try the sample**.
 
-Your names, types and comments are saved as you make them, in a `.mirage.sqlite` file next to the program. The program itself is never changed. Everything you opened before is on the start page.
+Programs are not the only thing you can open:
+
+- **Libraries:** `.dll`, `.so`, `.dylib`, and static libraries such as `.a` and `.lib`. Mirage links the parts of a static library, so you read it like one program.
+- **Object files and kernel modules:** `.o`, `.obj` and `.ko`.
+- **Apps and frameworks for macOS:** drop the whole bundle. If a file has code for several processors, **Read as another processor** in Cmd K switches between them.
+- **Firmware and other raw bytes:** Mirage asks which processor they are for and where they are loaded, and remembers it.
+
+Your names, types and comments are saved as you make them, in a `.mirage.sqlite` file next to the program. The program itself never changes. Everything you opened before is on the start page.
 
 ## Find your way
 
@@ -18,9 +25,11 @@ Your names, types and comments are saved as you make them, in a `.mirage.sqlite`
 | Enter | Follow what is under the cursor |
 | Esc | Go back |
 
-The list on the left holds every function. The letter in front tells where its name comes from: D is debug information, S the symbol table, I an import and E an export. A dot (●) marks names you gave. Functions without a name are called `sub_` and their address, with a hint such as a string they use.
+The list on the left holds every function. The letter in front tells where its name comes from: D is debug information, S the symbol table, I an import, E an export and L a library that Mirage recognized. A dot (●) marks names you gave. Functions without a name are called `sub_` and their address, with a hint such as a string they use.
 
 Assembly and C are side by side. Select a line in one and the other shows what belongs to it. Click a name to highlight every use of it, and double-click to go there.
+
+The strip above the code is the whole program. Code, library functions, data and text have their own shades, and the light line is where you are. Click anywhere to go there.
 
 ## Read a stripped program
 
@@ -32,6 +41,12 @@ Without names, start from what the program cannot hide:
 4. Rename what you understand with N. The new name shows up everywhere at once, so the next function is easier to read.
 
 Mirage knows the prototypes of common C, POSIX and Windows functions, so their arguments have the right types. It also finds out which arguments a `printf` takes from its format string.
+
+## Work with libraries
+
+Imports lists what a program takes from which library. Press Cmd Enter on one to open that library at the function, if the file is on this computer.
+
+Static libraries become part of the program, and a stripped program does not say which functions came from them. If you have the library, or any program with names that contains it, open it and choose **Recognize these functions in other programs** from Cmd K. From then on Mirage names the same functions wherever it finds them and marks them with L.
 
 ## Use debug information
 
@@ -67,11 +82,59 @@ Cmd 3 draws the function as a graph. Green lines are taken jumps, red lines are 
 
 Cmd 4 draws who calls whom, in both directions. Cmd 5 shows the bytes.
 
+## Find and change bytes
+
+Cmd Shift F finds bytes or text anywhere in the program. Write `??` for bytes you do not know, such as `48 8b ?? 05`.
+
+To change what a program does, select an instruction and press E to write other bytes, or choose **Replace with NOPs** from Cmd K. The assembly and the C code follow at once. Changes are part of your project, so Cmd Z takes them back. **Save a patched copy** with Cmd Shift S writes a new file.
+
+macOS and Windows may refuse a changed program that was signed. On macOS, sign it again with `codesign -f -s - file`.
+
+## Debug a program
+
+Set a breakpoint with B, or click left of an address, and press F5. Mirage starts the program and stops there. Only do this with programs you trust: it runs with your rights, not in a sandbox.
+
+| Key | What it does |
+| --- | --- |
+| F5 | Run or continue |
+| F10 | Step over |
+| F11 | Step into |
+| Shift F11 | Step out |
+| F4 | Run to this place |
+| F6 | Pause |
+| Shift F5 | Stop |
+
+The panel on the right has the call stack, registers, breakpoints, threads and what the program prints. Values that changed since the last stop stand out. Double-click a register to change it. Hex shows the live memory of the program while it is stopped.
+
+Mirage can debug a program in three ways:
+
+- **On this computer**, if the program is made for it. Windows needs nothing else. Linux needs `gdbserver`. macOS needs the Xcode command line tools and asks for your password the first time. Programs that Apple protects cannot be debugged.
+- **Attach to a running copy** from Cmd K. The program goes on when you stop debugging.
+- **Connect to a debug server** from Cmd K. This is the way to other computers, emulators and boards, for any processor.
+
+Run one of these where the program is, then connect to port 1234:
+
+```
+gdbserver :1234 ./program
+qemu-system-arm -M virt -kernel firmware.elf -S -s
+qemu-aarch64 -g 1234 ./program
+```
+
+A debug server lets anyone who can reach it control the program. Keep it on your own network, or use an SSH tunnel.
+
 ## Ask AI
 
-Press A in a function to ask about it. Mirage uses the Codex, Claude Code or Antigravity command line tool that you have installed and signed in to. Choose one in the settings.
+Press A in a function to talk about it. Mirage works with the command line tool of Codex, Claude or Antigravity, with the account you use there. Install one and sign in once in a terminal:
 
-Only the C code of that function and your question are sent, and only when you press Enter. Answers never change your project on their own. Suggested names, types and comments wait under Proposals until you accept them.
+| Assistant | Sign in with |
+| --- | --- |
+| Codex | `codex login` |
+| Claude | `claude auth login` |
+| Antigravity | `agy login` |
+
+The assistant looks around in the program by itself: it reads functions, follows calls, searches strings and bytes. You see every step, and a click takes you to the same place. What it reads is sent to the company behind it, so think twice before you ask about a program you may not share. Nothing is sent before your first question.
+
+Answers never change your project on their own. Suggested names, types, comments and patches wait under Proposals until you accept them. The assistant cannot run commands, change files or debug.
 
 Other AI tools can connect too, with the `mirage-mcp` server that comes with Mirage:
 
