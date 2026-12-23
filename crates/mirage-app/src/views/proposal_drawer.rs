@@ -17,9 +17,9 @@ pub fn render_proposal_drawer(
         .flex_none()
         .flex()
         .flex_col()
-        .bg(theme::BG_PANEL)
+        .bg(theme::bg_panel())
         .border_t_1()
-        .border_color(theme::BORDER_SUBTLE)
+        .border_color(theme::border_subtle())
         // Drawer header
         .child(
             div()
@@ -30,7 +30,7 @@ pub fn render_proposal_drawer(
                 .items_center()
                 .justify_between()
                 .border_b_1()
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
                 .child(
                     div()
                         .flex()
@@ -40,7 +40,7 @@ pub fn render_proposal_drawer(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT_PRIMARY)
+                                .text_color(theme::text_primary())
                                 .child("Pending AI Proposals"),
                         )
                         .child(
@@ -49,15 +49,15 @@ pub fn render_proposal_drawer(
                                 .py_0p5()
                                 .rounded_full()
                                 .bg(if count > 0 {
-                                    theme::ACCENT_SOFT
+                                    theme::accent_soft()
                                 } else {
-                                    theme::BG_ELEVATED
+                                    theme::bg_elevated()
                                 })
                                 .text_xs()
                                 .text_color(if count > 0 {
-                                    theme::ACCENT
+                                    theme::accent()
                                 } else {
-                                    theme::TEXT_MUTED
+                                    theme::text_muted()
                                 })
                                 .child(format!("{count}")),
                         ),
@@ -104,13 +104,13 @@ pub fn render_proposal_drawer(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::TEXT_SECONDARY)
+                                .text_color(theme::text_secondary())
                                 .child("No pending agent proposals"),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme::TEXT_MUTED)
+                                .text_color(theme::text_muted())
                                 .child("Proposals staged via mirage-mcp appear here automatically as git-style diffs."),
                         )
                         .into_any_element()
@@ -145,9 +145,9 @@ pub fn render_proposal_drawer(
                             div()
                                 .w_full()
                                 .rounded_lg()
-                                .bg(theme::BG_ELEVATED)
+                                .bg(theme::bg_elevated())
                                 .border_1()
-                                .border_color(theme::BORDER_SUBTLE)
+                                .border_color(theme::border_subtle())
                                 .p_2p5()
                                 .flex()
                                 .flex_col()
@@ -170,17 +170,17 @@ pub fn render_proposal_drawer(
                                                         .px_1p5()
                                                         .py_0p5()
                                                         .rounded_sm()
-                                                        .bg(theme::ACCENT_SOFT)
+                                                        .bg(theme::accent_soft())
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme::ACCENT)
+                                                        .text_color(theme::accent())
                                                         .child("Agent"),
                                                 )
                                                 .child(
                                                     div()
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme::TEXT_PRIMARY)
+                                                        .text_color(theme::text_primary())
                                                         .child(kind_label),
                                                 )
                                                 .child(
@@ -189,8 +189,8 @@ pub fn render_proposal_drawer(
                                                         .cursor_pointer()
                                                         .font_family(theme::FONT_MONO)
                                                         .text_xs()
-                                                        .text_color(theme::ADDR_COLOR)
-                                                        .hover(|s| s.text_color(theme::ACCENT))
+                                                        .text_color(theme::addr_color())
+                                                        .hover(|s| s.text_color(theme::accent()))
                                                         .on_click(cx.listener(move |this, _ev, _w, cx| {
                                                             this.select_function(addr, cx);
                                                         }))
@@ -202,9 +202,9 @@ pub fn render_proposal_drawer(
                                                             .px_1p5()
                                                             .py_0p5()
                                                             .rounded_sm()
-                                                            .bg(theme::WARN_BG)
+                                                            .bg(theme::warn_bg())
                                                             .text_xs()
-                                                            .text_color(theme::WARN_FG)
+                                                            .text_color(theme::warn_fg())
                                                             .child(pct),
                                                     )
                                                 }),
@@ -221,12 +221,12 @@ pub fn render_proposal_drawer(
                                                         .py_0p5()
                                                         .rounded_md()
                                                         .cursor_pointer()
-                                                        .bg(theme::DIFF_ADD_BG)
+                                                        .bg(theme::diff_add_bg())
                                                         .border_1()
-                                                        .border_color(theme::BORDER_SUBTLE)
+                                                        .border_color(theme::border_subtle())
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme::DIFF_ADD_FG)
+                                                        .text_color(theme::diff_add_fg())
                                                         .on_click(cx.listener(move |this, _ev, _w, cx| {
                                                             this.accept_proposal(edit_id, cx);
                                                         }))
@@ -239,12 +239,12 @@ pub fn render_proposal_drawer(
                                                         .py_0p5()
                                                         .rounded_md()
                                                         .cursor_pointer()
-                                                        .bg(theme::DIFF_DEL_BG)
+                                                        .bg(theme::diff_del_bg())
                                                         .border_1()
-                                                        .border_color(theme::BORDER_SUBTLE)
+                                                        .border_color(theme::border_subtle())
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme::DIFF_DEL_FG)
+                                                        .text_color(theme::diff_del_fg())
                                                         .on_click(cx.listener(move |this, _ev, _w, cx| {
                                                             this.reject_proposal(edit_id, cx);
                                                         }))
@@ -258,23 +258,23 @@ pub fn render_proposal_drawer(
                                         .rounded_md()
                                         .overflow_hidden()
                                         .border_1()
-                                        .border_color(theme::BORDER_SUBTLE)
+                                        .border_color(theme::border_subtle())
                                         .font_family(theme::FONT_MONO)
                                         .text_xs()
                                         .child(
                                             div()
                                                 .px_2p5()
                                                 .py_0p5()
-                                                .bg(theme::DIFF_DEL_BG)
-                                                .text_color(theme::DIFF_DEL_FG)
+                                                .bg(theme::diff_del_bg())
+                                                .text_color(theme::diff_del_fg())
                                                 .child(format!("- {prev_text}")),
                                         )
                                         .child(
                                             div()
                                                 .px_2p5()
                                                 .py_0p5()
-                                                .bg(theme::DIFF_ADD_BG)
-                                                .text_color(theme::DIFF_ADD_FG)
+                                                .bg(theme::diff_add_bg())
+                                                .text_color(theme::diff_add_fg())
                                                 .child(format!("+ {}", entry.new_value)),
                                         ),
                                 )
@@ -282,7 +282,7 @@ pub fn render_proposal_drawer(
                                     el.child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::TEXT_MUTED)
+                                            .text_color(theme::text_muted())
                                             .child(format!("Rationale: {text}")),
                                     )
                                 })
@@ -303,12 +303,12 @@ fn drawer_button(
         .py_0p5()
         .rounded_md()
         .cursor_pointer()
-        .bg(theme::BG_ELEVATED)
+        .bg(theme::bg_elevated())
         .border_1()
-        .border_color(theme::BORDER_SUBTLE)
-        .hover(|s| s.bg(theme::BG_HOVER))
+        .border_color(theme::border_subtle())
+        .hover(|s| s.bg(theme::bg_hover()))
         .text_xs()
-        .text_color(theme::TEXT_SECONDARY)
+        .text_color(theme::text_secondary())
         .on_click(on_click)
         .child(label)
 }

@@ -310,8 +310,7 @@ impl WorkerState {
         let db = match ProjectDb::open(&db_path) {
             Ok(db) => db,
             Err(_) if explicit_db.is_none() && !db_path.exists() => {
-                let root = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?)
-                    .join("Library/Application Support/Mirage/Projects");
+                let root = crate::paths::data_dir().join("Projects");
                 std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
                 db_path = root.join(format!("{}.sqlite", info.binary_hash));
                 ProjectDb::open(&db_path).map_err(|e| e.to_string())?

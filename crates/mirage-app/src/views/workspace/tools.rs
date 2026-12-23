@@ -125,10 +125,7 @@ impl MirageWorkspace {
             let path = self.binary_info.as_ref().map(|b| PathBuf::from(&b.path));
             let root = if p == Files {
                 path.and_then(|f| f.parent().map(|v| v.to_path_buf()))
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                            .join("Downloads")
-                    })
+                    .unwrap_or_else(|| crate::paths::home().join("Downloads"))
             } else if let Some(path) = path {
                 path
             } else {
@@ -584,9 +581,9 @@ impl MirageWorkspace {
             .h(px(36.))
             .px_2()
             .gap_1()
-            .bg(theme::BG_SIDEBAR)
+            .bg(theme::bg_sidebar())
             .border_b_1()
-            .border_color(theme::BORDER_SUBTLE)
+            .border_color(theme::border_subtle())
             .text_xs();
         for (i, (label, p)) in [
             ("←", Help),
@@ -629,7 +626,7 @@ impl MirageWorkspace {
                         .mx_1()
                         .w(px(1.))
                         .h(px(14.))
-                        .bg(theme::BORDER_SUBTLE),
+                        .bg(theme::border_subtle()),
                 )
             }
             let active = matches!((i, self.tools.split), (14, 3) | (15, 4) | (12, 1 | 2));
@@ -641,19 +638,17 @@ impl MirageWorkspace {
                     .py_1()
                     .rounded_sm()
                     .cursor_pointer()
-                    .bg(if p == Ask {
-                        theme::BLUE
-                    } else if active {
-                        theme::BG_ACTIVE_PILL
+                    .bg(if active {
+                        theme::bg_active_pill()
                     } else {
-                        theme::BG_SIDEBAR
+                        theme::bg_sidebar()
                     })
-                    .text_color(if p == Ask || active {
-                        theme::TEXT_PRIMARY
+                    .text_color(if active {
+                        theme::text_primary()
                     } else {
-                        theme::TEXT_SECONDARY
+                        theme::text_secondary()
                     })
-                    .hover(|s| s.bg(theme::BG_HOVER).text_color(theme::TEXT_PRIMARY))
+                    .hover(|s| s.bg(theme::bg_hover()).text_color(theme::text_primary()))
                     .child(label)
                     .on_click(cx.listener(move |v, _, _, cx| match i {
                         0 => v.navigate(false, cx),
@@ -699,14 +694,14 @@ impl MirageWorkspace {
             .justify_between()
             .px_3()
             .h(px(25.))
-            .bg(theme::BG_SIDEBAR)
+            .bg(theme::bg_sidebar())
             .border_t_1()
-            .border_color(theme::BORDER_SUBTLE)
+            .border_color(theme::border_subtle())
             .text_xs()
-            .text_color(theme::TEXT_SECONDARY)
+            .text_color(theme::text_secondary())
             .child(
                 div()
-                    .text_color(theme::ACCENT)
+                    .text_color(theme::accent())
                     .child(format!("{mode}     {addr}")),
             )
             .child(format!(
@@ -744,8 +739,8 @@ impl MirageWorkspace {
             .p_4()
             .rounded_lg()
             .border_1()
-            .border_color(theme::BORDER_ACCENT)
-            .bg(theme::BG_PANEL)
+            .border_color(theme::border_accent())
+            .bg(theme::bg_panel())
             .shadow_lg()
             .flex()
             .flex_col()
@@ -756,7 +751,7 @@ impl MirageWorkspace {
                 div().flex().justify_between().child(title).child(
                     div()
                         .text_xs()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::text_muted())
                         .child("Esc   Close"),
                 ),
             );
@@ -792,11 +787,11 @@ impl MirageWorkspace {
                         .p_2()
                         .cursor_pointer()
                         .bg(if self.tools.index == i {
-                            theme::BG_ACTIVE_PILL
+                            theme::bg_active_pill()
                         } else {
-                            theme::BG_PANEL
+                            theme::bg_panel()
                         })
-                        .hover(|s| s.bg(theme::BG_HOVER))
+                        .hover(|s| s.bg(theme::bg_hover()))
                         .child(if i == settings.provider + 1 {
                             format!("✓   {s}")
                         } else {
@@ -821,7 +816,7 @@ impl MirageWorkspace {
             card = card.child(
                 div()
                     .p_2()
-                    .bg(theme::BG_APP)
+                    .bg(theme::bg_app())
                     .rounded_md()
                     .font_family(theme::FONT_MONO)
                     .truncate()
@@ -831,7 +826,7 @@ impl MirageWorkspace {
                 card = card.child(
                     div()
                         .text_xs()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::text_muted())
                         .child(self.tools.message.clone()),
                 );
                 if p == Files {
@@ -839,7 +834,7 @@ impl MirageWorkspace {
                         div()
                             .id("elsewhere")
                             .cursor_pointer()
-                            .text_color(theme::ACCENT)
+                            .text_color(theme::accent())
                             .child("Browse other folders…")
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.tools.panel = None;
@@ -870,11 +865,11 @@ impl MirageWorkspace {
                         .font_family(theme::FONT_MONO)
                         .text_xs()
                         .bg(if self.tools.index == i {
-                            theme::ACCENT_SOFT
+                            theme::accent_soft()
                         } else {
-                            theme::BG_PANEL
+                            theme::bg_panel()
                         })
-                        .hover(|s| s.bg(theme::BG_HOVER))
+                        .hover(|s| s.bg(theme::bg_hover()))
                         .child(self.tools.rows[ix].0.clone())
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.tools.index = i;
@@ -886,7 +881,7 @@ impl MirageWorkspace {
                 div()
                     .id("submit")
                     .cursor_pointer()
-                    .text_color(theme::ACCENT)
+                    .text_color(theme::accent())
                     .child(if p == Ask {
                         "Send to provider   ↵"
                     } else {
@@ -935,7 +930,7 @@ impl MirageWorkspace {
             .items_center()
             .p_4()
             .gap_3()
-            .bg(theme::BG_APP);
+            .bg(theme::bg_app());
         for (i, (title, nodes)) in [
             ("Callers", self.call_graph.callers_of(addr)),
             ("Selected function", vec![addr]),
@@ -945,7 +940,7 @@ impl MirageWorkspace {
         .enumerate()
         {
             if i > 0 {
-                graph = graph.child(div().text_color(theme::ACCENT).child("→"))
+                graph = graph.child(div().text_color(theme::accent()).child("→"))
             }
             let mut column = div()
                 .id(("nodes", i))
@@ -957,7 +952,7 @@ impl MirageWorkspace {
                 .child(
                     div()
                         .mb_2()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::text_muted())
                         .child(format!("{title}   {}", nodes.len())),
                 );
             for (j, a) in nodes.into_iter().enumerate() {
@@ -969,17 +964,17 @@ impl MirageWorkspace {
                         .rounded_md()
                         .border_1()
                         .border_color(if i == 1 {
-                            theme::ACCENT
+                            theme::accent()
                         } else {
-                            theme::BORDER_ACCENT
+                            theme::border_accent()
                         })
                         .bg(if i == 1 {
-                            theme::ACCENT_SOFT
+                            theme::accent_soft()
                         } else {
-                            theme::BG_PANEL
+                            theme::bg_panel()
                         })
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::BG_HOVER))
+                        .hover(|s| s.bg(theme::bg_hover()))
                         .font_family(theme::FONT_MONO)
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if i == 1 {
@@ -1010,14 +1005,14 @@ impl MirageWorkspace {
             .id("function-hex")
             .flex_1()
             .overflow_y_scroll()
-            .bg(theme::BG_PANEL)
+            .bg(theme::bg_panel())
             .p_4()
             .text_xs()
             .font_family(theme::FONT_MONO)
             .child(
                 div()
                     .mb_3()
-                    .text_color(theme::TEXT_SECONDARY)
+                    .text_color(theme::text_secondary())
                     .child(format!(
                         "Decoded bytes   ·   {} B    /    Click a row to show its instruction",
                         bytes.len()
@@ -1049,19 +1044,19 @@ impl MirageWorkspace {
                         .gap_4()
                         .cursor_pointer()
                         .bg(if selected {
-                            theme::ACCENT_SOFT
+                            theme::accent_soft()
                         } else {
-                            theme::BG_PANEL
+                            theme::bg_panel()
                         })
-                        .hover(|s| s.bg(theme::BG_HOVER))
+                        .hover(|s| s.bg(theme::bg_hover()))
                         .child(
                             div()
                                 .w(px(150.))
-                                .text_color(theme::ADDR_COLOR)
+                                .text_color(theme::addr_color())
                                 .child(format!("{:#x}", chunk[0].0)),
                         )
                         .child(div().w(px(380.)).child(hex))
-                        .child(div().text_color(theme::C_STRING).child(ascii))
+                        .child(div().text_color(theme::c_string()).child(ascii))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if let Some(ix) = v.active_analysis.as_ref().and_then(|a| {
                                 a.instructions.iter().position(|ins| ins.address == addr)

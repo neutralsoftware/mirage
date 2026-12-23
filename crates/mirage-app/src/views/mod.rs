@@ -6,3 +6,4 @@ pub mod sidebar;
 pub mod workspace;
 
 pub use workspace::MirageWorkspace;
+pub mod titlebar;

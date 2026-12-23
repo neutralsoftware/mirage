@@ -27,7 +27,7 @@ pub fn render_decompile_pane(
         DecompileMode::Annotated => annotate_c(ws, &analysis.raw_c, analysis.addr),
     });
 
-    let mut block=false;
+    let mut block = false;
     let lines: Vec<(usize, String)> = displayed_c
         .as_deref()
         .unwrap_or("")
@@ -42,7 +42,7 @@ pub fn render_decompile_pane(
         .h_full()
         .flex()
         .flex_col()
-        .bg(theme::BG_PANEL)
+        .bg(theme::bg_panel())
         // Pane header
         .child(
             div()
@@ -53,7 +53,7 @@ pub fn render_decompile_pane(
                 .items_center()
                 .justify_between()
                 .border_b_1()
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
                 .child(
                     div()
                         .flex()
@@ -66,9 +66,9 @@ pub fn render_decompile_pane(
                                 .items_center()
                                 .p_0p5()
                                 .rounded_md()
-                                .bg(theme::BG_APP)
+                                .bg(theme::bg_app())
                                 .border_1()
-                                .border_color(theme::BORDER_SUBTLE)
+                                .border_color(theme::border_subtle())
                                 .child(
                                     div()
                                         .id("mode-raw-c")
@@ -78,14 +78,14 @@ pub fn render_decompile_pane(
                                         .cursor_pointer()
                                         .text_xs()
                                         .bg(if mode == DecompileMode::Raw {
-                                            theme::BG_ACTIVE_PILL
+                                            theme::bg_active_pill()
                                         } else {
-                                            theme::BG_APP
+                                            theme::bg_app()
                                         })
                                         .text_color(if mode == DecompileMode::Raw {
-                                            theme::TEXT_PRIMARY
+                                            theme::text_primary()
                                         } else {
-                                            theme::TEXT_MUTED
+                                            theme::text_muted()
                                         })
                                         .on_click(cx.listener(|this, _ev, _window, cx| {
                                             this.set_decompile_mode(DecompileMode::Raw, cx);
@@ -101,14 +101,14 @@ pub fn render_decompile_pane(
                                         .cursor_pointer()
                                         .text_xs()
                                         .bg(if mode == DecompileMode::Annotated {
-                                            theme::BG_ACTIVE_PILL
+                                            theme::bg_active_pill()
                                         } else {
-                                            theme::BG_APP
+                                            theme::bg_app()
                                         })
                                         .text_color(if mode == DecompileMode::Annotated {
-                                            theme::TEXT_PRIMARY
+                                            theme::text_primary()
                                         } else {
-                                            theme::TEXT_MUTED
+                                            theme::text_muted()
                                         })
                                         .on_click(cx.listener(|this, _ev, _window, cx| {
                                             this.set_decompile_mode(DecompileMode::Annotated, cx);
@@ -125,17 +125,17 @@ pub fn render_decompile_pane(
                                     .rounded_md()
                                     .cursor_pointer()
                                     .bg(if show_heuristics {
-                                        theme::WARN_BG
+                                        theme::warn_bg()
                                     } else {
-                                        theme::BG_ELEVATED
+                                        theme::bg_elevated()
                                     })
                                     .border_1()
-                                    .border_color(theme::BORDER_SUBTLE)
+                                    .border_color(theme::border_subtle())
                                     .text_xs()
                                     .text_color(if show_heuristics {
-                                        theme::WARN_FG
+                                        theme::warn_fg()
                                     } else {
-                                        theme::TEXT_SECONDARY
+                                        theme::text_secondary()
                                     })
                                     .on_click(cx.listener(|this, _ev, _window, cx| {
                                         this.toggle_heuristics(cx);
@@ -151,12 +151,12 @@ pub fn render_decompile_pane(
                         .py_0p5()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(theme::BG_ELEVATED)
+                        .bg(theme::bg_elevated())
                         .border_1()
-                        .border_color(theme::BORDER_SUBTLE)
-                        .hover(|s| s.bg(theme::BG_HOVER))
+                        .border_color(theme::border_subtle())
+                        .hover(|s| s.bg(theme::bg_hover()))
                         .text_xs()
-                        .text_color(theme::TEXT_SECONDARY)
+                        .text_color(theme::text_secondary())
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             this.re_decompile_active(cx);
                         }))
@@ -173,9 +173,9 @@ pub fn render_decompile_pane(
                         .flex_none()
                         .px_3()
                         .py_2()
-                        .bg(theme::BG_APP)
+                        .bg(theme::bg_app())
                         .border_b_1()
-                        .border_color(theme::BORDER_SUBTLE)
+                        .border_color(theme::border_subtle())
                         .flex()
                         .flex_col()
                         .gap_1p5()
@@ -188,7 +188,7 @@ pub fn render_decompile_pane(
                                 .child(
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::WARN_FG)
+                                        .text_color(theme::warn_fg())
                                         .child(format!(
                                             "Inferred ABI Overlays · {:?} (heuristic — separate from raw decompiler)",
                                             analysis.heuristics.calling_convention
@@ -213,12 +213,12 @@ pub fn render_decompile_pane(
                                         .px_2()
                                         .py_0p5()
                                         .rounded_md()
-                                        .bg(theme::BG_ELEVATED)
+                                        .bg(theme::bg_elevated())
                                         .border_1()
-                                        .border_color(theme::BORDER_SUBTLE)
+                                        .border_color(theme::border_subtle())
                                         .font_family(theme::FONT_MONO)
                                         .text_xs()
-                                        .text_color(theme::TEXT_SECONDARY)
+                                        .text_color(theme::text_secondary())
                                         .child(label)
                                 }),
                             ),
@@ -240,7 +240,7 @@ pub fn render_decompile_pane(
                         .px_4()
                         .py_2()
                         .text_xs()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::text_muted())
                         .child(if ws.selected_addr.is_some() {
                             "Decompiling..."
                         } else {
@@ -266,15 +266,15 @@ pub fn render_decompile_pane(
                                 .font_family(theme::FONT_MONO)
                                 .text_xs()
                                 .bg(if is_synced {
-                                    theme::ACCENT_SOFT
+                                    theme::accent_soft()
                                 } else {
-                                    theme::BG_PANEL
+                                    theme::bg_panel()
                                 })
                                 .child(
                                     div()
                                         .w(px(30.0))
                                         .flex_none()
-                                        .text_color(theme::TEXT_MUTED)
+                                        .text_color(theme::text_muted())
                                         .child(format!("{line_no:>3}")),
                                 )
                                 .child(div().flex_1().min_w_0().child(styled))
@@ -321,7 +321,9 @@ fn annotate_c(ws: &MirageWorkspace, raw_c: &str, func_addr: u64) -> String {
 
 fn extract_hex_literal(operands: &str) -> Option<String> {
     for token in operands.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        if let Some(hex) = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X"))
+        if let Some(hex) = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
             && hex.len() >= 3
             && hex.chars().all(|c| c.is_ascii_hexdigit())
         {

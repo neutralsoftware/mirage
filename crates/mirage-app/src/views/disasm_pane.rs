@@ -12,10 +12,7 @@ pub fn render_disasm_pane(
         .as_ref()
         .map(|a| a.instructions.len())
         .unwrap_or(0);
-    let unbounded = ws
-        .active_analysis
-        .as_ref()
-        .is_some_and(|a| a.unbounded);
+    let unbounded = ws.active_analysis.as_ref().is_some_and(|a| a.unbounded);
 
     div()
         .flex_1()
@@ -23,9 +20,9 @@ pub fn render_disasm_pane(
         .h_full()
         .flex()
         .flex_col()
-        .bg(theme::BG_PANEL)
+        .bg(theme::bg_panel())
         .border_r_1()
-        .border_color(theme::BORDER_SUBTLE)
+        .border_color(theme::border_subtle())
         // Pane header
         .child(
             div()
@@ -36,7 +33,7 @@ pub fn render_disasm_pane(
                 .items_center()
                 .justify_between()
                 .border_b_1()
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
                 .child(
                     div()
                         .flex()
@@ -46,7 +43,7 @@ pub fn render_disasm_pane(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT_SECONDARY)
+                                .text_color(theme::text_secondary())
                                 .child("Disassembly"),
                         )
                         .child(
@@ -54,10 +51,10 @@ pub fn render_disasm_pane(
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded_sm()
-                                .bg(theme::BG_ELEVATED)
+                                .bg(theme::bg_elevated())
                                 .font_family(theme::FONT_MONO)
                                 .text_xs()
-                                .text_color(theme::TEXT_MUTED)
+                                .text_color(theme::text_muted())
                                 .child(format!("{insn_count} insns")),
                         ),
                 )
@@ -69,23 +66,23 @@ pub fn render_disasm_pane(
                         .rounded_md()
                         .cursor_pointer()
                         .bg(if unbounded {
-                            theme::ACCENT_SOFT
+                            theme::accent_soft()
                         } else {
-                            theme::BG_ELEVATED
+                            theme::bg_elevated()
                         })
                         .border_1()
                         .border_color(if unbounded {
-                            theme::BORDER_ACCENT
+                            theme::border_accent()
                         } else {
-                            theme::BORDER_SUBTLE
+                            theme::border_subtle()
                         })
                         .text_xs()
                         .text_color(if unbounded {
-                            theme::ACCENT
+                            theme::accent()
                         } else {
-                            theme::TEXT_SECONDARY
+                            theme::text_secondary()
                         })
-                        .hover(|s| s.bg(theme::BG_HOVER))
+                        .hover(|s| s.bg(theme::bg_hover()))
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             this.toggle_unbounded_disasm(cx);
                         }))
@@ -101,12 +98,12 @@ pub fn render_disasm_pane(
                 .flex()
                 .items_center()
                 .gap_2()
-                .bg(theme::BG_APP)
+                .bg(theme::bg_app())
                 .border_b_1()
-                .border_color(theme::BORDER_SUBTLE)
+                .border_color(theme::border_subtle())
                 .font_family(theme::FONT_MONO)
                 .text_xs()
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::text_muted())
                 .child(div().w(px(96.0)).flex_none().child("ADDRESS"))
                 .child(div().w(px(102.0)).flex_none().child("BYTES"))
                 .child(div().w(px(54.0)).flex_none().child("MNEM"))
@@ -114,12 +111,15 @@ pub fn render_disasm_pane(
         )
         // Virtualized instruction stream
         .child(
-            div().flex_1().min_h_0().overflow_hidden().child(
-                if insn_count == 0 {
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(if insn_count == 0 {
                     div()
                         .p_4()
                         .text_xs()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::text_muted())
                         .child(if ws.selected_addr.is_some() {
                             "Loading disassembly..."
                         } else {
@@ -157,17 +157,15 @@ pub fn render_disasm_pane(
                                         .text_xs()
                                         .cursor_pointer()
                                         .bg(if selected {
-                                            theme::ACCENT_SOFT
+                                            theme::accent_soft()
                                         } else {
-                                            theme::BG_PANEL
+                                            theme::bg_panel()
                                         })
-                                        .hover(|s| {
-                                            if selected {
-                                                s
-                                            } else {
-                                                s.bg(theme::BG_HOVER)
-                                            }
-                                        })
+                                        .hover(
+                                            |s| {
+                                                if selected { s } else { s.bg(theme::bg_hover()) }
+                                            },
+                                        )
                                         .on_click(cx.listener(move |this, _ev, _window, cx| {
                                             this.select_instruction(addr, cx);
                                         }))
@@ -175,7 +173,7 @@ pub fn render_disasm_pane(
                                             div()
                                                 .w(px(96.0))
                                                 .flex_none()
-                                                .text_color(theme::ADDR_COLOR)
+                                                .text_color(theme::addr_color())
                                                 .child(format!("{addr:#012x}")),
                                         )
                                         .child(
@@ -183,7 +181,7 @@ pub fn render_disasm_pane(
                                                 .w(px(102.0))
                                                 .flex_none()
                                                 .truncate()
-                                                .text_color(theme::BYTES_COLOR)
+                                                .text_color(theme::bytes_color())
                                                 .child(insn.hex_bytes()),
                                         )
                                         .child(
@@ -205,8 +203,12 @@ pub fn render_disasm_pane(
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_color(theme::OPERAND_COLOR)
-                                                        .child(crate::syntax::highlight(insn.operands.clone(),true,&mut false)),
+                                                        .text_color(theme::operand_color())
+                                                        .child(crate::syntax::highlight(
+                                                            insn.operands.clone(),
+                                                            true,
+                                                            &mut false,
+                                                        )),
                                                 )
                                                 .when_some(comment, |el, text| {
                                                     el.child(
@@ -214,8 +216,8 @@ pub fn render_disasm_pane(
                                                             .flex_none()
                                                             .px_1p5()
                                                             .rounded_sm()
-                                                            .bg(theme::BG_ELEVATED)
-                                                            .text_color(theme::C_COMMENT)
+                                                            .bg(theme::bg_elevated())
+                                                            .text_color(theme::c_comment())
                                                             .child(format!("; {text}")),
                                                     )
                                                 }),
@@ -228,8 +230,7 @@ pub fn render_disasm_pane(
                     .track_scroll(ws.disasm_scroll.clone())
                     .size_full()
                     .into_any_element()
-                },
-            ),
+                }),
         )
 }
 
@@ -241,13 +242,13 @@ fn mnemonic_color(mnem: &str) -> Rgba {
     ) || lower.starts_with('j')
         || lower.starts_with("b.")
     {
-        theme::MNEM_CTRL
+        theme::mnem_ctrl()
     } else if matches!(
         lower.as_str(),
         "push" | "pop" | "stp" | "ldp" | "sub" | "add" | "lea" | "adrp"
     ) {
-        theme::MNEM_STACK
+        theme::mnem_stack()
     } else {
-        theme::MNEM_DEFAULT
+        theme::mnem_default()
     }
 }

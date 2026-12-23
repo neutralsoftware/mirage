@@ -22,9 +22,9 @@ pub fn render_sidebar(
         .flex_none()
         .flex()
         .flex_col()
-        .bg(theme::BG_SIDEBAR)
+        .bg(theme::bg_sidebar())
         .border_r_1()
-        .border_color(theme::BORDER_SUBTLE)
+        .border_color(theme::border_subtle())
         // Search pill header
         .child(
             div().px_3().pt_3().pb_2().child(
@@ -38,15 +38,15 @@ pub fn render_sidebar(
                     .py_1p5()
                     .rounded_lg()
                     .bg(if filter_focused {
-                        theme::BG_ELEVATED
+                        theme::bg_elevated()
                     } else {
-                        theme::BG_PANEL
+                        theme::bg_panel()
                     })
                     .border_1()
                     .border_color(if filter_focused {
-                        theme::BORDER_ACCENT
+                        theme::border_accent()
                     } else {
-                        theme::BORDER_SUBTLE
+                        theme::border_subtle()
                     })
                     .cursor_text()
                     .on_click(cx.listener(|this, _ev, _window, cx| {
@@ -59,9 +59,9 @@ pub fn render_sidebar(
                             .truncate()
                             .text_xs()
                             .text_color(if ws.sidebar_query.is_empty() {
-                                theme::TEXT_MUTED
+                                theme::text_muted()
                             } else {
-                                theme::TEXT_PRIMARY
+                                theme::text_primary()
                             })
                             .child(format!(
                                 "{query_display}{}",
@@ -74,9 +74,9 @@ pub fn render_sidebar(
                             .px_1p5()
                             .py_0p5()
                             .rounded_sm()
-                            .bg(theme::BG_ELEVATED)
+                            .bg(theme::bg_elevated())
                             .text_xs()
-                            .text_color(theme::TEXT_MUTED)
+                            .text_color(theme::text_muted())
                             .child("/")
                             .into_any_element()
                     } else {
@@ -86,9 +86,9 @@ pub fn render_sidebar(
                             .px_1p5()
                             .py_0p5()
                             .rounded_sm()
-                            .hover(|s| s.bg(theme::BG_HOVER))
+                            .hover(|s| s.bg(theme::bg_hover()))
                             .text_xs()
-                            .text_color(theme::TEXT_SECONDARY)
+                            .text_color(theme::text_secondary())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _ev, _window, cx| {
                                 this.clear_sidebar_filter(cx);
@@ -108,19 +108,24 @@ pub fn render_sidebar(
                 .justify_between()
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::text_muted())
                 .child("FUNCTIONS")
                 .child(format!("{count}")),
         )
         // Virtualized function list
         .child(
-            div().flex_1().min_h_0().overflow_hidden().px_2().pb_2().child(
-                if count == 0 {
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .px_2()
+                .pb_2()
+                .child(if count == 0 {
                     div()
                         .px_3()
                         .py_4()
                         .text_xs()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::text_muted())
                         .child(if ws.functions.is_empty() {
                             "No functions discovered"
                         } else {
@@ -163,19 +168,20 @@ pub fn render_sidebar(
                                         .justify_center()
                                         .cursor_pointer()
                                         .bg(if is_selected {
-                                            theme::BG_ACTIVE_PILL
+                                            theme::bg_active_pill()
                                         } else {
-                                            theme::BG_SIDEBAR
+                                            theme::bg_sidebar()
                                         })
                                         .hover(|s| {
                                             if is_selected {
                                                 s
                                             } else {
-                                                s.bg(theme::BG_HOVER)
+                                                s.bg(theme::bg_hover())
                                             }
                                         })
                                         .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                            this.focus_functions();this.select_function(addr, cx);
+                                            this.focus_functions();
+                                            this.select_function(addr, cx);
                                         }))
                                         .child(
                                             div()
@@ -191,13 +197,19 @@ pub fn render_sidebar(
                                                         .gap_1p5()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .child(div().text_color(theme::ACCENT).text_xs().child("ƒ")).when(is_renamed, |el| {
+                                                        .child(
+                                                            div()
+                                                                .text_color(theme::accent())
+                                                                .text_xs()
+                                                                .child("ƒ"),
+                                                        )
+                                                        .when(is_renamed, |el| {
                                                             el.child(
                                                                 div()
                                                                     .size(px(6.0))
                                                                     .flex_none()
                                                                     .rounded_full()
-                                                                    .bg(theme::ACCENT),
+                                                                    .bg(theme::accent()),
                                                             )
                                                         })
                                                         .child(
@@ -210,9 +222,9 @@ pub fn render_sidebar(
                                                                     FontWeight::MEDIUM
                                                                 })
                                                                 .text_color(if is_selected {
-                                                                    theme::TEXT_PRIMARY
+                                                                    theme::text_primary()
                                                                 } else {
-                                                                    theme::TEXT_SECONDARY
+                                                                    theme::text_secondary()
                                                                 })
                                                                 .child(display_name),
                                                         ),
@@ -224,15 +236,15 @@ pub fn render_sidebar(
                                                         .py_0p5()
                                                         .rounded_sm()
                                                         .bg(if is_selected {
-                                                            theme::ACCENT_SOFT
+                                                            theme::accent_soft()
                                                         } else {
-                                                            theme::BG_PANEL
+                                                            theme::bg_panel()
                                                         })
                                                         .text_xs()
                                                         .text_color(if is_selected {
-                                                            theme::ACCENT
+                                                            theme::accent()
                                                         } else {
-                                                            theme::TEXT_MUTED
+                                                            theme::text_muted()
                                                         })
                                                         .child(origin_tag),
                                                 ),
@@ -241,8 +253,9 @@ pub fn render_sidebar(
                                             div()
                                                 .font_family(theme::FONT_MONO)
                                                 .text_xs()
-                                                .text_color(theme::ADDR_COLOR)
-                                                .ml_3().child(addr_text),
+                                                .text_color(theme::addr_color())
+                                                .ml_3()
+                                                .child(addr_text),
                                         ),
                                 );
                             }
@@ -252,8 +265,7 @@ pub fn render_sidebar(
                     .track_scroll(ws.sidebar_scroll.clone())
                     .size_full()
                     .into_any_element()
-                },
-            ),
+                }),
         )
 }
 

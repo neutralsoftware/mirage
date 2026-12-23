@@ -14,6 +14,7 @@ pub struct Settings {
     pub vim: bool,
     pub provider: usize,
     pub models: [String; 3],
+    pub appearance: crate::theme::Appearance,
 }
 pub const NAMES: [&str; 3] = ["Codex", "Antigravity", "Claude"];
 impl Default for Settings {
@@ -22,14 +23,12 @@ impl Default for Settings {
             vim: true,
             provider: 0,
             models: Default::default(),
+            appearance: Default::default(),
         }
     }
 }
-fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-}
 fn settings_path() -> PathBuf {
-    home().join("Library/Application Support/Mirage/settings.json")
+    crate::paths::data_dir().join("settings.json")
 }
 impl Settings {
     pub fn load() -> Self {
@@ -50,8 +49,8 @@ impl Settings {
     }
     fn command(&self, prompt: &str) -> Result<Command> {
         let mut paths = vec![
-            home().join(".local/bin"),
-            home().join(".bun/bin"),
+            crate::paths::home().join(".local/bin"),
+            crate::paths::home().join(".bun/bin"),
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
         ];
@@ -59,7 +58,14 @@ impl Settings {
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                 .filter(|p| p.is_absolute()),
         );
-        let mut cmd = Command::new(["codex", "agy", "claude"][self.provider]);
+        let name = ["codex", "agy", "claude"][self.provider];
+        let mut cmd = Command::new(resolve_program(name, &paths));
+        #[cfg(windows)]
+        {
+            // CREATE_NO_WINDOW: do not flash a console for the provider process.
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
         cmd.env("PATH", std::env::join_paths(paths)?)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -179,6 +185,20 @@ impl Settings {
         })?;
         Ok(())
     }
+}
+/// npm installs CLIs as `.cmd` shims on Windows, which `Command` only runs by their full name.
+fn resolve_program(name: &str, paths: &[PathBuf]) -> PathBuf {
+    if cfg!(windows) {
+        for dir in paths {
+            for extension in ["exe", "cmd", "bat"] {
+                let candidate = dir.join(name).with_extension(extension);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    PathBuf::from(name)
 }
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {

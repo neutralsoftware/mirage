@@ -4,7 +4,7 @@ use std::ops::Range;
 
 fn color(word: &str, rest: &str, asm: bool) -> Rgba {
     if word.as_bytes()[0].is_ascii_digit() {
-        return C_NUMBER;
+        return c_number();
     }
     if asm {
         let w = word.to_ascii_lowercase();
@@ -21,7 +21,7 @@ fn color(word: &str, rest: &str, asm: bool) -> Rgba {
                 | "lsr"
                 | "asr"
         ) {
-            return C_KEYWORD;
+            return c_keyword();
         }
         if matches!(
             w.as_str(),
@@ -64,26 +64,26 @@ fn color(word: &str, rest: &str, asm: bool) -> Rgba {
                     .is_some_and(|s| s.trim_end_matches(['b', 'd', 'w']).parse::<u8>().is_ok())
             })
         {
-            return C_TYPE;
+            return c_type();
         }
-        return C_STRING;
+        return c_string();
     }
     match word {
         "if" | "else" | "return" | "goto" | "while" | "for" | "do" | "switch" | "case"
         | "default" | "break" | "continue" | "sizeof" | "typedef" | "const" | "static"
-        | "volatile" | "struct" | "union" | "enum" => C_KEYWORD,
-        "true" | "false" | "NULL" => C_NUMBER,
+        | "volatile" | "struct" | "union" | "enum" => c_keyword(),
+        "true" | "false" | "NULL" => c_number(),
         "void" | "long" | "short" | "signed" | "unsigned" | "char" | "bool" | "byte" | "word"
-        | "dword" | "qword" | "double" | "size_t" => C_TYPE,
+        | "dword" | "qword" | "double" | "size_t" => c_type(),
         _ if word.ends_with("_t")
             || ["int", "uint", "float", "undefined", "xunknown"]
                 .contains(&word.trim_end_matches(|c: char| c.is_ascii_digit())) =>
         {
-            C_TYPE
+            c_type()
         }
-        _ if rest.trim_start().starts_with('(') => C_STRING,
-        _ if word.starts_with("param_") => MNEM_DEFAULT,
-        _ => TEXT_PRIMARY,
+        _ if rest.trim_start().starts_with('(') => c_string(),
+        _ if word.starts_with("param_") => mnem_default(),
+        _ => text_primary(),
     }
 }
 
@@ -103,10 +103,10 @@ fn spans(line: &str, asm: bool, block: &mut bool) -> Vec<(Range<usize>, Rgba)> {
                 i = line.len();
                 *block = true
             }
-            C_COMMENT
+            c_comment()
         } else if s.starts_with("//") || (asm && first == ';') {
             i = line.len();
-            C_COMMENT
+            c_comment()
         } else if matches!(first, '"' | '\'') {
             i += 1;
             let mut escaped = false;
@@ -117,7 +117,7 @@ fn spans(line: &str, asm: bool, block: &mut bool) -> Vec<(Range<usize>, Rgba)> {
                 }
                 escaped = !escaped && c == '\\';
             }
-            C_STRING
+            c_string()
         } else if first.is_alphanumeric() || first == '_' {
             i += s
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
@@ -129,9 +129,9 @@ fn spans(line: &str, asm: bool, block: &mut bool) -> Vec<(Range<usize>, Rgba)> {
                 continue;
             }
             if "+-*/%=!&|^<>~?".contains(first) {
-                MNEM_CTRL
+                mnem_ctrl()
             } else {
-                TEXT_SECONDARY
+                text_secondary()
             }
         };
         out.push((start..i, shade));
@@ -161,12 +161,12 @@ fn mixed_tokens() {
     assert!(
         parts
             .iter()
-            .any(|(r, c)| &s[r.clone()] == "0x42" && *c == C_NUMBER)
+            .any(|(r, c)| &s[r.clone()] == "0x42" && *c == c_number())
     );
-    assert_eq!(spans("end */ return", false, &mut block)[1].1, C_KEYWORD);
+    assert_eq!(spans("end */ return", false, &mut block)[1].1, c_keyword());
     assert!(!block);
     let asm = spans("RAX, [x2,#0x80]", true, &mut block);
-    assert_eq!(asm[0].1, C_TYPE);
-    assert_eq!(asm[3].1, C_TYPE);
-    assert_eq!(asm[6].1, C_NUMBER);
+    assert_eq!(asm[0].1, c_type());
+    assert_eq!(asm[3].1, c_type());
+    assert_eq!(asm[6].1, c_number());
 }

@@ -3,7 +3,14 @@
 //! Only `main.rs` constructs `mirage_ghidra::GhidraEngine` behind `Box<dyn AnalysisEngine>`.
 //! All analysis, decoding, decompilation, and SQLite I/O run off the UI thread via `worker.rs`.
 
+// Release builds are GUI programs: without this Windows opens a console next to the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod art;
+mod assistant;
 mod fuzzy;
+mod paths;
+mod syntax;
 mod theme;
 mod views;
 mod worker;
@@ -54,8 +61,10 @@ fn application_run(
     worker: WorkerHandle,
 ) {
     Application::new().run(move |cx: &mut App| {
-        views::workspace::bind_app_keys(cx);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        if let Err(err) = theme::load_fonts(cx) {
+            eprintln!("could not load the bundled fonts: {err:#}");
+        }
+        cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
         let worker_for_quit = worker.clone();
         cx.on_action(move |_: &Quit, cx| {
             worker_for_quit.shutdown();
@@ -78,10 +87,12 @@ fn application_run(
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(860.0), px(560.0))),
+                app_id: Some("dev.mirage.desktop".into()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Mirage".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(14.0))),
+                    traffic_light_position: Some(point(px(14.0), px(13.0))),
                 }),
                 ..Default::default()
             },
@@ -93,9 +104,9 @@ fn application_run(
         )
         .expect("failed to open Mirage window");
 
-        cx.activate(true);
+        // Scripted runs (see `views::workspace::script`) must not take focus from the user.
+        if !cfg!(debug_assertions) || std::env::var_os("MIRAGE_SCRIPT").is_none() {
+            cx.activate(true);
+        }
     });
 }
-
-mod syntax;
-mod assistant;

@@ -1,9 +1,11 @@
+#[cfg(debug_assertions)]
+mod script;
 mod tools;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions, ScrollHandle,
+    Context, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions, ScrollHandle,
     ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use mirage_core::{BinaryInfo, CallGraph, EditEntry, FunctionInfo, ProjectAnnotations};
@@ -13,7 +15,7 @@ use crate::theme;
 use crate::views::{
     command_palette::render_command_palette, decompile_pane::render_decompile_pane,
     disasm_pane::render_disasm_pane, proposal_drawer::render_proposal_drawer,
-    sidebar::render_sidebar,
+    sidebar::render_sidebar, titlebar,
 };
 use crate::worker::{FunctionAnalysisSnapshot, WorkerHandle};
 
@@ -136,6 +138,10 @@ impl MirageWorkspace {
             initial_db_path: initial_db,
         };
 
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
+        #[cfg(debug_assertions)]
+        script::start(window, cx);
         ws.start_db_poll_loop(cx);
         if let Some(path) = initial_binary {
             ws.open_binary_path(path, cx);
@@ -206,7 +212,7 @@ impl MirageWorkspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open Binary".into()),
+            prompt: Some("Open".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
@@ -883,7 +889,7 @@ impl MirageWorkspace {
         }
     }
 
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let binary_name = self
             .binary_info
             .as_ref()
@@ -914,19 +920,15 @@ impl MirageWorkspace {
             .map(|info| format!("{:?} · {:?}", info.format, info.arch));
         let pending_count = self.pending_proposals.len();
 
-        div()
-            .h(px(42.0))
+        titlebar::draggable(div().id("titlebar"))
+            .h(px(titlebar::HEIGHT))
             .w_full()
             .flex_none()
-            .bg(theme::BG_SIDEBAR)
+            .bg(theme::bg_titlebar())
             .border_b_1()
-            .border_color(theme::BORDER_SUBTLE)
-            .pl(if cfg!(target_os = "macos") {
-                px(88.0)
-            } else {
-                px(16.0)
-            })
-            .pr_3()
+            .border_color(theme::border_subtle())
+            .pl(titlebar::leading_inset(window))
+            .when(cfg!(target_os = "macos"), |el| el.pr_3())
             .flex()
             .items_center()
             .justify_between()
@@ -938,30 +940,30 @@ impl MirageWorkspace {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .child(theme::logo(25.))
+                    .child(crate::art::orb(18., 1.5, 0.))
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::TEXT_PRIMARY)
+                            .text_color(theme::text_primary())
                             .child("Mirage"),
                     )
-                    .child(div().text_xs().text_color(theme::TEXT_MUTED).child("/"))
+                    .child(div().text_xs().text_color(theme::text_muted()).child("/"))
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::TEXT_SECONDARY)
+                            .text_color(theme::text_secondary())
                             .child(binary_name),
                     )
                     .when_some(active_fn_label, |el, label| {
-                        el.child(div().text_xs().text_color(theme::TEXT_MUTED).child("/"))
+                        el.child(div().text_xs().text_color(theme::text_muted()).child("/"))
                             .child(
                                 div()
                                     .truncate()
                                     .font_family(theme::FONT_MONO)
                                     .text_xs()
-                                    .text_color(theme::TEXT_PRIMARY)
+                                    .text_color(theme::text_primary())
                                     .child(label),
                             )
                     })
@@ -972,11 +974,11 @@ impl MirageWorkspace {
                                 .px_2()
                                 .py_0p5()
                                 .rounded_full()
-                                .bg(theme::BG_ELEVATED)
+                                .bg(theme::bg_elevated())
                                 .border_1()
-                                .border_color(theme::BORDER_SUBTLE)
+                                .border_color(theme::border_subtle())
                                 .text_xs()
-                                .text_color(theme::TEXT_MUTED)
+                                .text_color(theme::text_muted())
                                 .child(text),
                         )
                     }),
@@ -985,6 +987,7 @@ impl MirageWorkspace {
             .child(
                 div()
                     .flex()
+                    .h_full()
                     .items_center()
                     .gap_1p5()
                     .flex_none()
@@ -994,9 +997,9 @@ impl MirageWorkspace {
                                 .px_2()
                                 .py_0p5()
                                 .rounded_full()
-                                .bg(theme::ACCENT_SOFT)
+                                .bg(theme::accent_soft())
                                 .text_xs()
-                                .text_color(theme::ACCENT)
+                                .text_color(theme::accent())
                                 .child(msg),
                         )
                     })
@@ -1011,9 +1014,9 @@ impl MirageWorkspace {
                                     .px_2()
                                     .py_0p5()
                                     .rounded_full()
-                                    .bg(theme::BG_ELEVATED)
+                                    .bg(theme::bg_elevated())
                                     .text_xs()
-                                    .text_color(theme::TEXT_SECONDARY)
+                                    .text_color(theme::text_secondary())
                                     .child(msg),
                             )
                         }
@@ -1021,16 +1024,17 @@ impl MirageWorkspace {
                     .child(
                         div()
                             .id("topbar-open")
+                            .occlude()
                             .px_2p5()
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::BG_ELEVATED)
+                            .bg(theme::bg_elevated())
                             .border_1()
-                            .border_color(theme::BORDER_SUBTLE)
-                            .hover(|s| s.bg(theme::BG_HOVER))
+                            .border_color(theme::border_subtle())
+                            .hover(|s| s.bg(theme::bg_hover()))
                             .text_xs()
-                            .text_color(theme::TEXT_SECONDARY)
+                            .text_color(theme::text_secondary())
                             .on_click(cx.listener(|this, _ev, _window, cx| {
                                 this.open_binary_dialog(cx);
                             }))
@@ -1039,27 +1043,28 @@ impl MirageWorkspace {
                     .child(
                         div()
                             .id("topbar-proposals")
+                            .occlude()
                             .px_2p5()
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
                             .bg(if self.show_proposals_drawer || pending_count > 0 {
-                                theme::ACCENT_SOFT
+                                theme::accent_soft()
                             } else {
-                                theme::BG_ELEVATED
+                                theme::bg_elevated()
                             })
                             .border_1()
                             .border_color(if pending_count > 0 {
-                                theme::BORDER_ACCENT
+                                theme::border_accent()
                             } else {
-                                theme::BORDER_SUBTLE
+                                theme::border_subtle()
                             })
-                            .hover(|s| s.bg(theme::BG_HOVER))
+                            .hover(|s| s.bg(theme::bg_hover()))
                             .text_xs()
                             .text_color(if pending_count > 0 {
-                                theme::ACCENT
+                                theme::accent()
                             } else {
-                                theme::TEXT_SECONDARY
+                                theme::text_secondary()
                             })
                             .on_click(cx.listener(|this, _ev, _window, cx| {
                                 this.toggle_proposals_drawer(cx);
@@ -1069,22 +1074,24 @@ impl MirageWorkspace {
                     .child(
                         div()
                             .id("topbar-palette")
+                            .occlude()
                             .px_2p5()
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::BG_ELEVATED)
+                            .bg(theme::bg_elevated())
                             .border_1()
-                            .border_color(theme::BORDER_SUBTLE)
-                            .hover(|s| s.bg(theme::BG_HOVER))
+                            .border_color(theme::border_subtle())
+                            .hover(|s| s.bg(theme::bg_hover()))
                             .text_xs()
                             .font_family(theme::FONT_MONO)
-                            .text_color(theme::TEXT_SECONDARY)
+                            .text_color(theme::text_secondary())
                             .on_click(cx.listener(|this, _ev, _window, cx| {
                                 this.open_palette(cx);
                             }))
-                            .child("⌘K"),
-                    ),
+                            .child(shortcut("K")),
+                    )
+                    .children(titlebar::window_controls(window, cx)),
             )
     }
 
@@ -1097,12 +1104,9 @@ impl MirageWorkspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let source = std::env::current_exe()?.with_file_name("../Resources/series.bin");
-                    let dir = PathBuf::from(
-                        std::env::var_os("HOME")
-                            .ok_or_else(|| std::io::Error::other("Missing home directory"))?,
-                    )
-                    .join("Library/Application Support/Mirage/Examples");
+                    let source = crate::paths::bundled_sample()
+                        .ok_or_else(|| std::io::Error::other("The sample is not installed"))?;
+                    let dir = crate::paths::data_dir().join("Examples");
                     std::fs::create_dir_all(&dir)?;
                     let dest = dir.join("series");
                     if !dest.exists() {
@@ -1119,9 +1123,7 @@ impl MirageWorkspace {
         .detach()
     }
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let packaged = std::env::current_exe()
-            .ok()
-            .is_some_and(|p| p.ends_with("Contents/MacOS/Mirage"));
+        let packaged = crate::paths::bundled_sample().is_some();
         let vim = self.tools.settings.vim;
         div()
             .flex_1()
@@ -1131,7 +1133,7 @@ impl MirageWorkspace {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(theme::logo(86.))
+            .child(crate::art::orb(144., 3., 0.))
             .child(
                 div()
                     .mt_2()
@@ -1142,7 +1144,7 @@ impl MirageWorkspace {
             .child(
                 div()
                     .text_sm()
-                    .text_color(theme::TEXT_SECONDARY)
+                    .text_color(theme::text_secondary())
                     .child("Inspect a Mach-O, ELF or PE binary without running it."),
             )
             .child(
@@ -1157,11 +1159,12 @@ impl MirageWorkspace {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::BLUE)
-                            .hover(|s| s.bg(gpui::rgb(0x2479EA)))
+                            .bg(theme::accent())
+                            .text_color(theme::accent_ink())
+                            .hover(|s| s.opacity(0.88))
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Open binary     ⌘O")
+                            .child(format!("Open binary     {}", shortcut("O")))
                             .on_click(cx.listener(|v, _, _, cx| v.open_binary_dialog(cx))),
                     )
                     .when(packaged, |el| {
@@ -1172,8 +1175,8 @@ impl MirageWorkspace {
                                 .py_2()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .bg(theme::BG_ELEVATED)
-                                .hover(|s| s.bg(theme::BG_HOVER))
+                                .bg(theme::bg_elevated())
+                                .hover(|s| s.bg(theme::bg_hover()))
                                 .text_sm()
                                 .child("Explore sample   →")
                                 .on_click(cx.listener(|v, _, _, cx| v.sample(cx))),
@@ -1188,7 +1191,7 @@ impl MirageWorkspace {
                     .flex_col()
                     .gap_3()
                     .border_t_1()
-                    .border_color(theme::BORDER_SUBTLE)
+                    .border_color(theme::border_subtle())
                     .pt_4()
                     .children(
                         [
@@ -1210,18 +1213,18 @@ impl MirageWorkspace {
                                 .justify_between()
                                 .cursor_pointer()
                                 .text_sm()
-                                .text_color(theme::TEXT_SECONDARY)
-                                .hover(|s| s.text_color(theme::ACCENT))
+                                .text_color(theme::text_secondary())
+                                .hover(|s| s.text_color(theme::accent()))
                                 .child(label)
                                 .child(
                                     div()
                                         .rounded_sm()
-                                        .bg(theme::BG_ELEVATED)
+                                        .bg(theme::bg_elevated())
                                         .px_2()
                                         .py_0p5()
                                         .font_family(theme::FONT_MONO)
                                         .text_xs()
-                                        .text_color(theme::ACCENT)
+                                        .text_color(theme::accent())
                                         .child(key),
                                 )
                                 .on_click(cx.listener(move |v, _, _, cx| v.panel(p, cx)))
@@ -1232,7 +1235,8 @@ impl MirageWorkspace {
 }
 
 impl Render for MirageWorkspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::apply(self.tools.settings.appearance, window.appearance());
         let has_binary = self.binary_info.is_some();
         let show_drawer = self.show_proposals_drawer;
         let palette_open = self.palette_open;
@@ -1242,12 +1246,12 @@ impl Render for MirageWorkspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::BG_APP)
-            .text_color(theme::TEXT_PRIMARY)
+            .bg(theme::bg_app())
+            .text_color(theme::text_primary())
             .font_family(theme::FONT_UI)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .child(self.render_top_bar(cx))
+            .child(self.render_top_bar(window, cx))
             .when(has_binary, |el| el.child(self.toolbar(cx)))
             .child(
                 div()
@@ -1330,6 +1334,11 @@ fn parse_hex_or_addr(text: &str) -> Option<u64> {
     None
 }
 
-pub fn bind_app_keys(cx: &mut App) {
-    let _ = cx;
+/// A platform shortcut as the user would press it: `⌘K` on macOS, `Ctrl K` elsewhere.
+pub fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl {key}")
+    }
 }

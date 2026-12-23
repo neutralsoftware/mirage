@@ -33,9 +33,9 @@ pub fn render_command_palette(
                 .w(px(560.0))
                 .max_h(px(420.0))
                 .rounded_xl()
-                .bg(theme::BG_ELEVATED)
+                .bg(theme::bg_elevated())
                 .border_1()
-                .border_color(theme::BORDER_ACCENT)
+                .border_color(theme::border_accent())
                 .shadow_lg()
                 .overflow_hidden()
                 .flex()
@@ -52,13 +52,13 @@ pub fn render_command_palette(
                         .items_center()
                         .gap_2p5()
                         .border_b_1()
-                        .border_color(theme::BORDER_SUBTLE)
+                        .border_color(theme::border_subtle())
                         .child(
                             div()
                                 .font_family(theme::FONT_MONO)
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::ACCENT)
+                                .text_color(theme::accent())
                                 .child(">"),
                         )
                         .child(
@@ -68,9 +68,9 @@ pub fn render_command_palette(
                                 .truncate()
                                 .text_sm()
                                 .text_color(if ws.palette_query.is_empty() {
-                                    theme::TEXT_MUTED
+                                    theme::text_muted()
                                 } else {
-                                    theme::TEXT_PRIMARY
+                                    theme::text_primary()
                                 })
                                 .child(format!(
                                     "{query_text}{}",
@@ -82,9 +82,9 @@ pub fn render_command_palette(
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded_sm()
-                                .bg(theme::BG_PANEL)
+                                .bg(theme::bg_panel())
                                 .text_xs()
-                                .text_color(theme::TEXT_MUTED)
+                                .text_color(theme::text_muted())
                                 .child("ESC"),
                         ),
                 )
@@ -104,7 +104,7 @@ pub fn render_command_palette(
                                 .px_3()
                                 .py_4()
                                 .text_xs()
-                                .text_color(theme::TEXT_MUTED)
+                                .text_color(theme::text_muted())
                                 .child("No matching commands or symbols")
                                 .into_any_element()
                         } else {
@@ -131,11 +131,11 @@ pub fn render_command_palette(
                                         .justify_between()
                                         .gap_3()
                                         .bg(if is_selected {
-                                            theme::BG_ACTIVE_PILL
+                                            theme::bg_active_pill()
                                         } else {
-                                            theme::BG_ELEVATED
+                                            theme::bg_elevated()
                                         })
-                                        .hover(|s| s.bg(theme::BG_HOVER))
+                                        .hover(|s| s.bg(theme::bg_hover()))
                                         .on_click(cx.listener(move |this, _ev, window, cx| {
                                             this.execute_palette_action(action.clone(), window, cx);
                                         }))
@@ -151,15 +151,15 @@ pub fn render_command_palette(
                                                         .py_0p5()
                                                         .rounded_sm()
                                                         .bg(if is_selected {
-                                                            theme::ACCENT_SOFT
+                                                            theme::accent_soft()
                                                         } else {
-                                                            theme::BG_PANEL
+                                                            theme::bg_panel()
                                                         })
                                                         .text_xs()
                                                         .text_color(if is_selected {
-                                                            theme::ACCENT
+                                                            theme::accent()
                                                         } else {
-                                                            theme::TEXT_MUTED
+                                                            theme::text_muted()
                                                         })
                                                         .child(badge),
                                                 )
@@ -168,7 +168,7 @@ pub fn render_command_palette(
                                                         .truncate()
                                                         .text_xs()
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme::TEXT_PRIMARY)
+                                                        .text_color(theme::text_primary())
                                                         .child(item.label),
                                                 ),
                                         )
@@ -177,7 +177,7 @@ pub fn render_command_palette(
                                                 .flex_none()
                                                 .font_family(theme::FONT_MONO)
                                                 .text_xs()
-                                                .text_color(theme::TEXT_MUTED)
+                                                .text_color(theme::text_muted())
                                                 .child(item.detail),
                                         )
                                 }))
