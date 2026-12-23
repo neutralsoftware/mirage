@@ -1,5 +1,6 @@
 //! The window: what is open, where the user is, and what happens when they act.
 
+mod band;
 mod calls;
 mod chat;
 mod chrome;
@@ -216,6 +217,7 @@ pub struct Workspace {
     prefix: String,
     chat: chat::Chat,
     debug: debug::Debug,
+    band: band::Band,
     exporting: Option<(usize, usize)>,
 }
 
@@ -275,6 +277,7 @@ impl Workspace {
             prefix: String::new(),
             chat: chat::Chat::default(),
             debug: debug::Debug::default(),
+            band: band::Band::default(),
             exporting: None,
         };
         crate::command::set_vim(this.settings.vim);
@@ -577,6 +580,7 @@ impl Workspace {
             true if self.side == Side::Proposals => Side::Details,
             true => self.side,
         };
+        self.band = band::Band::new(&project);
         self.project = Some(project);
         self.open = None;
         self.selection = None;
@@ -1724,6 +1728,7 @@ impl Render for Workspace {
             .when(!has_project, |el| el.child(self.render_start(window, cx)))
             .when(has_project, |el| {
                 el.child(self.render_tabs(cx))
+                    .child(self.render_band(cx))
                     .child(self.render_body(window, cx))
                     .child(self.render_status(cx))
             })

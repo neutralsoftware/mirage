@@ -358,7 +358,10 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_color(theme::text_primary())
-                    .children(busy.or_else(|| self.status.as_ref().map(|(text, _)| text.clone()))),
+                    .children(
+                        busy.or_else(|| self.band_note())
+                            .or_else(|| self.status.as_ref().map(|(text, _)| text.clone())),
+                    ),
             )
             .child(part(format!(
                 "{} functions",
