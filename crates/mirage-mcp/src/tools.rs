@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-/// MCP `tools/list` schema definitions for Mirage's 5 read tools and 3 staged-write tools.
+/// Schemas of all tools. Those that change something only ever make proposals.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -32,7 +32,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "get_decompile",
-            "description": "Decompile the function at addr, returning raw decompiler C separately from accepted annotations.",
+            "description": "Decompile the function at addr to C, with everything a person has accepted applied. Also lists the variables with the slot to use in propose_type and propose_variable_name.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -107,6 +107,138 @@ pub fn tool_definitions() -> Vec<Value> {
                     "rationale": { "type": "string" }
                 },
                 "required": ["addr", "slot", "type_str"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_binary_info",
+            "description": "Format, architecture, entry point and sections of the loaded program.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_xrefs",
+            "description": "List what refers to an address (code, data or string) and what the function there refers to.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." }
+                },
+                "required": ["addr"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_strings",
+            "description": "List strings in the program with the number of references to each.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string", "description": "Case-insensitive text to look for." },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "default": 200 }
+                },
+                "required": [],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_imports",
+            "description": "List functions the program takes from libraries, with their C prototypes where known.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string", "description": "Case-insensitive text to look for." },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "default": 200 }
+                },
+                "required": [],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_types",
+            "description": "List structures, unions, enums and typedefs with their definitions in C, from debug information and accepted declarations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string", "description": "Case-insensitive text to look for." },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "default": 200 }
+                },
+                "required": [],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_flow_graph",
+            "description": "Draw the control flow of a function as text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." }
+                },
+                "required": ["addr"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_call_tree",
+            "description": "Draw as text what a function calls, or what calls it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 16, "default": 4 },
+                    "callers": { "type": "boolean", "default": false, "description": "Show callers instead." }
+                },
+                "required": ["addr"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "propose_signature",
+            "description": "Propose a C prototype for a function. A person reviews it in Mirage.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "signature": { "type": "string", "minLength": 1, "description": "For example: int parse(const char *text, size_t length)" },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["addr", "signature"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "propose_variable_name",
+            "description": "Propose a name for a parameter or local variable. A person reviews it in Mirage.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "slot": { "type": "string", "minLength": 1, "description": "The slot get_decompile lists for the variable." },
+                    "name": { "type": "string", "minLength": 1 },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["addr", "slot", "name"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "propose_declaration",
+            "description": "Propose C declarations: structures, unions, enums, typedefs or prototypes. A person reviews them in Mirage.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "minLength": 1, "description": "For example: struct Item { char name[32]; int price; };" },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["code"],
                 "additionalProperties": false
             }
         }),

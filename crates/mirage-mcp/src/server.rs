@@ -3,7 +3,8 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 
 use mirage_core::{
-    AnalysisEngine, EditKind, EditSource, NewEdit, ProjectDb, analyze_function_heuristics,
+    AnalysisEngine, EditKind, EditSource, FlowGraph, NewEdit, ProjectAnnotations, ProjectDb,
+    RecoveredType, TextGraph, Xref, analyze_function_heuristics, call_tree,
 };
 use serde_json::{Value, json};
 
@@ -135,6 +136,16 @@ impl McpServer {
             "get_decompile" => self.tool_get_decompile(&args),
             "get_call_graph" => self.tool_get_call_graph(&args),
             "get_type_heuristics" => self.tool_get_type_heuristics(&args),
+            "get_binary_info" => self.tool_binary_info(),
+            "get_xrefs" => self.tool_xrefs(&args),
+            "list_strings" => self.tool_strings(&args),
+            "list_imports" => self.tool_imports(&args),
+            "list_types" => self.tool_types(&args),
+            "get_flow_graph" => self.tool_flow_graph(&args),
+            "get_call_tree" => self.tool_call_tree(&args),
+            "propose_signature" => self.tool_propose_signature(&args),
+            "propose_variable_name" => self.tool_propose_variable_name(&args),
+            "propose_declaration" => self.tool_propose_declaration(&args),
             "propose_rename" => self.tool_propose_rename(&args),
             "propose_comment" => self.tool_propose_comment(&args),
             "propose_type" => self.tool_propose_type(&args),
@@ -180,7 +191,7 @@ impl McpServer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn tool_list_functions(&self, args: &Value) -> Result<Value, (i64, String)> {
+    fn tool_list_functions(&self, args: &Value) -> ToolResult {
         let binary_hash = self.require_binary_hash()?;
         let filter = args
             .get("filter")
@@ -192,14 +203,8 @@ impl McpServer {
             .and_then(Value::as_u64)
             .map(|n| n as usize);
 
-        let funcs = self
-            .engine
-            .functions()
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-        let annotations = self
-            .lock_db()
-            .annotations(&binary_hash)
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        let funcs = self.engine.functions().map_err(internal)?;
+        let annotations = self.lock_db().annotations(&binary_hash).map_err(internal)?;
 
         let mut rows: Vec<Value> = funcs
             .into_iter()
@@ -247,7 +252,7 @@ impl McpServer {
         }))
     }
 
-    fn tool_get_disasm(&self, args: &Value) -> Result<Value, (i64, String)> {
+    fn tool_get_disasm(&self, args: &Value) -> ToolResult {
         let binary_hash = self.require_binary_hash()?;
         let addr = required_addr(args, "addr")?;
         let limit = args
@@ -266,12 +271,9 @@ impl McpServer {
         } else {
             self.engine.disassemble(addr, limit)
         }
-        .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        .map_err(internal)?;
 
-        let annotations = self
-            .lock_db()
-            .annotations(&binary_hash)
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        let annotations = self.lock_db().annotations(&binary_hash).map_err(internal)?;
 
         let items: Vec<Value> = insns
             .into_iter()
@@ -297,49 +299,43 @@ impl McpServer {
         }))
     }
 
-    fn tool_get_decompile(&self, args: &Value) -> Result<Value, (i64, String)> {
-        let binary_hash = self.require_binary_hash()?;
+    fn tool_get_decompile(&self, args: &Value) -> ToolResult {
         let addr = required_addr(args, "addr")?;
-
-        let raw_c = self
-            .engine
-            .decompile(addr)
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-        let annotations = self
-            .lock_db()
-            .annotations(&binary_hash)
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-
+        let annotations = self.sync()?;
+        let code = self.engine.decompile_function(addr).map_err(internal)?;
+        let locals: Vec<Value> = code
+            .locals
+            .iter()
+            .map(|l| {
+                json!({
+                    "name": l.name,
+                    "slot": l.original,
+                    "type": l.ty,
+                    "is_param": l.is_param,
+                })
+            })
+            .collect();
         Ok(json!({
             "address": addr,
             "address_hex": format!("{addr:#x}"),
-            "raw_c": raw_c,
-            "accepted_rename": annotations.renames.get(&addr),
-            "accepted_signature": annotations.signatures.get(&addr),
-            "accepted_comment": annotations.comments.get(&addr),
-            "accepted_types": annotations.types.get(&addr).cloned().unwrap_or_default(),
+            "code": code.text(),
+            "signature": code.signature,
+            "variables": locals,
+            "comment": annotations.comments.get(&addr),
+            "source": self.engine.source_location(addr),
         }))
     }
 
-    fn tool_get_call_graph(&self, args: &Value) -> Result<Value, (i64, String)> {
+    fn tool_get_call_graph(&self, args: &Value) -> ToolResult {
         let binary_hash = self.require_binary_hash()?;
         let filter_addr = match args.get("addr") {
             Some(v) if !v.is_null() => Some(parse_address(v).map_err(|e| (INVALID_PARAMS, e))?),
             _ => None,
         };
 
-        let graph = self
-            .engine
-            .call_graph()
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-        let funcs = self
-            .engine
-            .functions()
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-        let annotations = self
-            .lock_db()
-            .annotations(&binary_hash)
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        let graph = self.engine.call_graph().map_err(internal)?;
+        let funcs = self.engine.functions().map_err(internal)?;
+        let annotations = self.lock_db().annotations(&binary_hash).map_err(internal)?;
 
         let mut names = BTreeMap::new();
         for f in funcs {
@@ -401,7 +397,7 @@ impl McpServer {
         }
     }
 
-    fn tool_get_type_heuristics(&self, args: &Value) -> Result<Value, (i64, String)> {
+    fn tool_get_type_heuristics(&self, args: &Value) -> ToolResult {
         let info = self
             .engine
             .binary_info()
@@ -414,10 +410,7 @@ impl McpServer {
             .unwrap_or(DEFAULT_DISASM_LIMIT)
             .clamp(1, MAX_DISASM_LIMIT);
 
-        let insns = self
-            .engine
-            .disassemble(addr, limit)
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        let insns = self.engine.disassemble(addr, limit).map_err(internal)?;
         let decompiled = self.engine.decompile(addr).ok();
         let report = analyze_function_heuristics(info, addr, &insns, decompiled.as_deref());
 
@@ -429,104 +422,358 @@ impl McpServer {
         }))
     }
 
-    fn tool_propose_rename(&self, args: &Value) -> Result<Value, (i64, String)> {
-        let binary_hash = self.require_binary_hash()?;
-        let addr = required_addr(args, "addr")?;
-        let name = required_non_empty_str(args, "name")?;
-        let rationale = args
-            .get("rationale")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-
-        // SAFETY: agent writes MUST always be staged as Proposed in EditLog.
-        let entry = self
-            .lock_db()
-            .propose_edit(NewEdit {
-                binary_hash,
-                address: addr,
-                kind: EditKind::Rename,
-                slot: String::new(),
-                source: EditSource::Agent,
-                new_value: name,
-                rationale,
-                confidence: None,
-            })
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-
-        Ok(proposal_response(&entry))
+    /// Gives the engine what people have accepted, so that agents read what they see.
+    fn sync(&self) -> Result<ProjectAnnotations, (i64, String)> {
+        let hash = self.require_binary_hash()?;
+        let annotations = self.lock_db().annotations(&hash).map_err(internal)?;
+        self.engine
+            .apply_annotations(&annotations)
+            .map_err(internal)?;
+        Ok(annotations)
     }
 
-    fn tool_propose_comment(&self, args: &Value) -> Result<Value, (i64, String)> {
-        let binary_hash = self.require_binary_hash()?;
-        let addr = required_addr(args, "addr")?;
-        let text = required_non_empty_str(args, "text")?;
-        let rationale = args
-            .get("rationale")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-
-        // SAFETY: agent writes MUST always be staged as Proposed in EditLog.
-        let entry = self
-            .lock_db()
-            .propose_edit(NewEdit {
-                binary_hash,
-                address: addr,
-                kind: EditKind::Comment,
-                slot: String::new(),
-                source: EditSource::Agent,
-                new_value: text,
-                rationale,
-                confidence: None,
-            })
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-
-        Ok(proposal_response(&entry))
+    fn names(&self) -> Result<BTreeMap<u64, String>, (i64, String)> {
+        let annotations = self.sync()?;
+        let mut names: BTreeMap<u64, String> = BTreeMap::new();
+        for text in self.engine.strings().map_err(internal)?.iter() {
+            names.insert(text.address, format!("{:?}", text.text));
+        }
+        for data in self.engine.data_symbols().map_err(internal)? {
+            names.insert(data.address, data.name);
+        }
+        for import in self.engine.imports().map_err(internal)? {
+            for address in import.slot.into_iter().chain(import.thunk) {
+                names.insert(address, import.name.clone());
+            }
+        }
+        for function in self.engine.functions().map_err(internal)? {
+            names.insert(function.address, function.name);
+        }
+        names.extend(annotations.renames);
+        Ok(names)
     }
 
-    fn tool_propose_type(&self, args: &Value) -> Result<Value, (i64, String)> {
-        let binary_hash = self.require_binary_hash()?;
+    fn tool_binary_info(&self) -> ToolResult {
+        let info = self
+            .engine
+            .binary_info()
+            .ok_or_else(|| (INTERNAL_ERROR, "no binary is currently loaded".to_string()))?;
+        Ok(json!(info))
+    }
+
+    fn tool_xrefs(&self, args: &Value) -> ToolResult {
         let addr = required_addr(args, "addr")?;
-        let slot = required_non_empty_str(args, "slot")?;
-        let type_str = required_non_empty_str(args, "type_str")?;
+        let names = self.names()?;
+        let functions = self.engine.functions().map_err(internal)?;
+        let around = |address: u64| {
+            let at = functions
+                .partition_point(|f| f.address <= address)
+                .checked_sub(1)?;
+            let function = &functions[at];
+            let end = function.address + function.size_hint.unwrap_or(1).max(1);
+            (address < end).then(|| {
+                names
+                    .get(&function.address)
+                    .unwrap_or(&function.name)
+                    .clone()
+            })
+        };
+        let xrefs = self.engine.xrefs().map_err(internal)?;
+        let end = functions
+            .iter()
+            .find(|f| f.address == addr)
+            .map_or(addr + 1, |f| addr + f.size_hint.unwrap_or(1).max(1));
+        let show = |x: &Xref, other: u64| {
+            json!({
+                "from": format!("{:#x}", x.from),
+                "to": format!("{:#x}", x.to),
+                "kind": x.kind,
+                "name": names.get(&other).cloned().or_else(|| around(other)),
+            })
+        };
+        let to: Vec<Value> = xrefs.to(addr).iter().map(|x| show(x, x.from)).collect();
+        let from: Vec<Value> = xrefs
+            .from_range(addr, end)
+            .iter()
+            .map(|x| show(x, x.to))
+            .collect();
+        Ok(json!({
+            "address_hex": format!("{addr:#x}"),
+            "name": names.get(&addr),
+            "references_to": to,
+            "references_from": from,
+        }))
+    }
+
+    fn tool_strings(&self, args: &Value) -> ToolResult {
+        let xrefs = self.engine.xrefs().map_err(internal)?;
+        let strings = self.engine.strings().map_err(internal)?;
+        page(
+            args,
+            "strings",
+            strings.iter(),
+            |s| s.text.clone(),
+            |s| {
+                json!({
+                    "address_hex": format!("{:#x}", s.address),
+                    "text": s.text,
+                    "encoding": s.encoding,
+                    "references": xrefs.to(s.address).len(),
+                })
+            },
+        )
+    }
+
+    fn tool_imports(&self, args: &Value) -> ToolResult {
+        let imports = self.engine.imports().map_err(internal)?;
+        page(
+            args,
+            "imports",
+            imports.iter(),
+            |i| i.name.clone(),
+            |i| {
+                json!({
+                    "name": i.name,
+                    "library": i.library,
+                    "address_hex": i.thunk.or(i.slot).map(|a| format!("{a:#x}")),
+                    "signature": i.signature,
+                })
+            },
+        )
+    }
+
+    fn tool_types(&self, args: &Value) -> ToolResult {
+        self.sync()?;
+        let types = self.engine.types().map_err(internal)?;
+        page(
+            args,
+            "types",
+            types.types.values(),
+            |t| t.name.clone(),
+            |t| json!({ "name": t.name, "definition": t.definition() }),
+        )
+    }
+
+    fn tool_flow_graph(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let names = self.names()?;
+        let instructions = self
+            .engine
+            .disassemble(addr, MAX_DISASM_LIMIT)
+            .map_err(internal)?;
+        let flow = FlowGraph::build(&instructions);
+        let texts: Vec<Vec<String>> = flow
+            .blocks
+            .iter()
+            .map(|block| {
+                let mut lines = vec![format!("{:x}", block.start)];
+                lines.extend(instructions[block.instructions.clone()].iter().map(|i| {
+                    let target = i.operands.strip_prefix("0x");
+                    let target = target.and_then(|hex| u64::from_str_radix(hex, 16).ok());
+                    let operands = target.and_then(|a| names.get(&a)).unwrap_or(&i.operands);
+                    format!("{:<7} {operands}", i.mnemonic.to_ascii_lowercase())
+                        .trim_end()
+                        .to_string()
+                }));
+                lines
+            })
+            .collect();
+        let mut edges = Vec::new();
+        for (from, block) in flow.blocks.iter().enumerate() {
+            edges.extend(block.successors.iter().map(|&(to, kind)| (from, to, kind)));
+        }
+        Ok(json!({
+            "address_hex": format!("{addr:#x}"),
+            "blocks": flow.blocks.len(),
+            "graph": TextGraph::draw(&texts, &edges).to_string(),
+        }))
+    }
+
+    fn tool_call_tree(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let depth = args
+            .get("depth")
+            .and_then(Value::as_u64)
+            .unwrap_or(4)
+            .clamp(1, 16) as usize;
+        let callers = args
+            .get("callers")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let names = self.names()?;
+        let calls = self.engine.call_graph().map_err(internal)?;
+        let next = |address: u64| match callers {
+            true => calls.callers_of(address),
+            false => calls.callees_of(address),
+        };
+        let mut text = String::new();
+        for branch in call_tree(&next, addr, depth, 500) {
+            let name = names.get(&branch.address).cloned();
+            text.push_str(&branch.prefix);
+            text.push_str(&name.unwrap_or_else(|| format!("sub_{:x}", branch.address)));
+            text.push_str(if branch.repeated { " ↑\n" } else { "\n" });
+        }
+        Ok(json!({ "address_hex": format!("{addr:#x}"), "callers": callers, "tree": text }))
+    }
+
+    /// Agents only ever propose. A person accepts or rejects each change in Mirage.
+    ///
+    /// Types the engine cannot read are refused right away, so that agents can correct them.
+    fn propose(
+        &self,
+        args: &Value,
+        addr: u64,
+        kind: EditKind,
+        slot: String,
+        value: String,
+    ) -> ToolResult {
+        let annotations = self.sync()?;
+        let mut wanted = annotations.clone();
+        match kind {
+            EditKind::FunctionSignature => {
+                wanted.signatures.insert(addr, value.clone());
+            }
+            EditKind::RecoveredType => wanted.types.entry(addr).or_default().push(RecoveredType {
+                slot: slot.clone(),
+                type_str: value.clone(),
+            }),
+            EditKind::TypeHeader => {
+                wanted.headers.insert(slot.clone(), value.clone());
+            }
+            _ => {}
+        }
+        if wanted != annotations {
+            let before = self
+                .engine
+                .apply_annotations(&annotations)
+                .map_err(internal)?;
+            let after = self.engine.apply_annotations(&wanted).map_err(internal)?;
+            self.engine
+                .apply_annotations(&annotations)
+                .map_err(internal)?;
+            if let Some(problem) = after.into_iter().find(|p| !before.contains(p)) {
+                return Err((INVALID_PARAMS, problem));
+            }
+        }
         let rationale = args
             .get("rationale")
             .and_then(Value::as_str)
             .map(str::to_string);
         let confidence = match args.get("confidence") {
             Some(v) if !v.is_null() => {
-                let c = v.as_f64().ok_or_else(|| {
-                    (
-                        INVALID_PARAMS,
-                        "'confidence' must be a number in 0.0..=1.0".to_string(),
-                    )
-                })?;
-                if !(0.0..=1.0).contains(&c) {
-                    return Err((
-                        INVALID_PARAMS,
-                        "'confidence' must be between 0.0 and 1.0".to_string(),
-                    ));
-                }
-                Some(c)
+                let valid = v.as_f64().filter(|c| (0.0..=1.0).contains(c));
+                let message = "'confidence' must be a number between 0.0 and 1.0";
+                Some(valid.ok_or_else(|| (INVALID_PARAMS, message.to_string()))?)
             }
             _ => None,
         };
-
-        // SAFETY: agent writes MUST always be staged as Proposed in EditLog.
         let entry = self
             .lock_db()
             .propose_edit(NewEdit {
-                binary_hash,
+                binary_hash: self.require_binary_hash()?,
                 address: addr,
-                kind: EditKind::RecoveredType,
+                kind,
                 slot,
                 source: EditSource::Agent,
-                new_value: type_str,
+                new_value: value,
                 rationale,
                 confidence,
             })
-            .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
-
+            .map_err(internal)?;
         Ok(proposal_response(&entry))
+    }
+
+    fn tool_propose_rename(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let name = required_name(args, "name")?;
+        self.propose(args, addr, EditKind::Rename, String::new(), name)
+    }
+
+    fn tool_propose_comment(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let text = required_non_empty_str(args, "text")?;
+        self.propose(args, addr, EditKind::Comment, String::new(), text)
+    }
+
+    fn tool_propose_type(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let slot = required_non_empty_str(args, "slot")?;
+        let ty = required_non_empty_str(args, "type_str")?;
+        self.propose(args, addr, EditKind::RecoveredType, slot, ty)
+    }
+
+    fn tool_propose_signature(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let signature = required_non_empty_str(args, "signature")?;
+        self.propose(
+            args,
+            addr,
+            EditKind::FunctionSignature,
+            String::new(),
+            signature,
+        )
+    }
+
+    fn tool_propose_variable_name(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let slot = required_non_empty_str(args, "slot")?;
+        let name = required_name(args, "name")?;
+        self.propose(args, addr, EditKind::LocalRename, slot, name)
+    }
+
+    fn tool_propose_declaration(&self, args: &Value) -> ToolResult {
+        let code = required_non_empty_str(args, "code")?;
+        let title = code
+            .split(['{', ';'])
+            .next()
+            .unwrap_or(&code)
+            .trim()
+            .to_string();
+        self.propose(args, 0, EditKind::TypeHeader, title, code)
+    }
+}
+
+type ToolResult = Result<Value, (i64, String)>;
+
+fn internal(error: impl std::fmt::Display) -> (i64, String) {
+    (INTERNAL_ERROR, error.to_string())
+}
+
+/// Filters a list by name and returns the part the client asked for.
+fn page<'a, T: 'a>(
+    args: &Value,
+    field: &str,
+    items: impl Iterator<Item = &'a T>,
+    name: impl Fn(&T) -> String,
+    show: impl Fn(&T) -> Value,
+) -> ToolResult {
+    let filter = args
+        .get("filter")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    let number = |key| args.get(key).and_then(Value::as_u64).map(|n| n as usize);
+    let (offset, limit) = (
+        number("offset").unwrap_or(0),
+        number("limit").unwrap_or(200),
+    );
+    let found: Vec<&T> = items
+        .filter(|item| filter.is_empty() || name(item).to_lowercase().contains(&filter))
+        .collect();
+    let rows: Vec<Value> = found
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|item| show(item))
+        .collect();
+    Ok(json!({ "total": found.len(), "offset": offset, "count": rows.len(), field: rows }))
+}
+
+fn required_name(args: &Value, field: &str) -> Result<String, (i64, String)> {
+    let name = required_non_empty_str(args, field)?;
+    match name.chars().any(char::is_whitespace) {
+        true => Err((INVALID_PARAMS, format!("'{field}' must not contain spaces"))),
+        false => Ok(name),
     }
 }
 

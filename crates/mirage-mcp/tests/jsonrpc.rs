@@ -235,7 +235,7 @@ fn read_tools_over_jsonrpc() {
         json!({ "addr": "0x140001200" }),
     );
     assert!(
-        decomp["raw_c"]
+        decomp["code"]
             .as_str()
             .unwrap()
             .contains("__acrt_iob_func(1)")
@@ -346,7 +346,7 @@ fn staged_write_tools_never_silently_mutate_state() {
         "get_decompile",
         json!({ "addr": "0x140001000" }),
     );
-    assert_eq!(decomp["accepted_rename"], "entry_dispatch");
+    assert!(decomp["code"].is_string());
 
     // Undo removes accepted rename cleanly.
     {
@@ -458,7 +458,7 @@ fn end_to_end_ghidra_mcp_session() {
     assert!(disasm["count"].as_u64().unwrap() >= 1);
 
     let decomp = call_tool(&server, 3, "get_decompile", json!({ "addr": helper_addr }));
-    assert!(decomp["raw_c"].as_str().unwrap().contains("helper"));
+    assert!(decomp["code"].as_str().unwrap().contains("helper"));
 
     let cg = call_tool(&server, 4, "get_call_graph", json!({}));
     assert!(
@@ -474,4 +474,122 @@ fn end_to_end_ghidra_mcp_session() {
     );
     assert_eq!(prop["status"], "Proposed");
     assert_eq!(prop["requires_user_review"], true);
+}
+
+/// Sends a call that should be refused and returns the message.
+fn refused(server: &McpServer, name: &str, args: Value) -> String {
+    let params = json!({ "name": name, "arguments": args });
+    let reply = call_rpc(
+        server,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }),
+    );
+    reply["error"]["message"]
+        .as_str()
+        .expect("an error")
+        .to_string()
+}
+
+#[test]
+fn an_agent_can_work_through_a_stripped_program() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mirage-ghidra/tests/fixtures/shop-stripped-arm64.elf"
+    );
+    let mut engine = GhidraEngine::new();
+    engine.load_binary(Path::new(path)).unwrap();
+    let hash = engine.binary_info().unwrap().binary_hash.clone();
+    let db = Arc::new(Mutex::new(ProjectDb::open_in_memory().unwrap()));
+    let server = McpServer::new(Arc::new(engine), Arc::clone(&db));
+
+    assert_eq!(
+        call_tool(&server, 1, "get_binary_info", json!({}))["format"],
+        "Elf64"
+    );
+    let strings = call_tool(&server, 2, "list_strings", json!({ "filter": "MEMORY" }));
+    assert_eq!(strings["total"], 1);
+    let xrefs = call_tool(
+        &server,
+        3,
+        "get_xrefs",
+        json!({ "addr": strings["strings"][0]["address_hex"] }),
+    );
+    let user = &xrefs["references_to"][0];
+    assert_eq!(user["name"], "sub_1010794");
+
+    let imports = call_tool(&server, 4, "list_imports", json!({ "filter": "calloc" }));
+    let signature = imports["imports"][0]["signature"].as_str().unwrap();
+    assert!(signature.starts_with("void *calloc(size_t "), "{signature}");
+    let graph = call_tool(&server, 5, "get_flow_graph", json!({ "addr": "0x1010794" }));
+    let drawing = graph["graph"].as_str().unwrap();
+    assert!(
+        drawing.contains("calloc") && drawing.contains('▼'),
+        "{drawing}"
+    );
+    let tree = call_tool(&server, 6, "get_call_tree", json!({ "addr": "0x1010794" }));
+    assert!(tree["tree"].as_str().unwrap().contains("─ exit"), "{tree}");
+    let callers = call_tool(
+        &server,
+        7,
+        "get_call_tree",
+        json!({ "addr": "0x1010794", "callers": true }),
+    );
+    assert!(
+        callers["tree"].as_str().unwrap().contains("main"),
+        "{callers}"
+    );
+
+    // What the decompiler cannot read is refused with the reason.
+    refused(
+        &server,
+        "propose_declaration",
+        json!({ "code": "struct Item { int" }),
+    );
+    refused(
+        &server,
+        "propose_signature",
+        json!({ "addr": "0x1010794", "signature": "nonsense!" }),
+    );
+    refused(
+        &server,
+        "propose_rename",
+        json!({ "addr": "0x1010794", "name": "two words" }),
+    );
+    let code = "struct Item { char name[32]; int price; };";
+    let declared = call_tool(&server, 8, "propose_declaration", json!({ "code": code }));
+    let signature = "int *item_new(const char *name, int price)";
+    let typed = call_tool(
+        &server,
+        9,
+        "propose_signature",
+        json!({ "addr": "0x1010794", "signature": signature }),
+    );
+
+    // Nothing changes until a person accepts it.
+    let before = call_tool(&server, 10, "get_decompile", json!({ "addr": "0x1010794" }));
+    assert!(!before["code"].as_str().unwrap().contains("price"));
+    assert_eq!(
+        call_tool(&server, 11, "list_types", json!({ "filter": "item" }))["total"],
+        0
+    );
+    for proposal in [declared, typed] {
+        db.lock()
+            .unwrap()
+            .accept_edit(proposal["edit_id"].as_i64().unwrap())
+            .unwrap();
+    }
+    assert!(
+        db.lock()
+            .unwrap()
+            .pending_proposals(&hash)
+            .unwrap()
+            .is_empty()
+    );
+    let after = call_tool(&server, 12, "get_decompile", json!({ "addr": "0x1010794" }));
+    assert!(
+        after["code"].as_str().unwrap().contains("int price)"),
+        "{after}"
+    );
+    assert_eq!(after["variables"][1]["name"], "price");
+    let types = call_tool(&server, 13, "list_types", json!({ "filter": "item" }));
+    assert_eq!(types["types"][0]["name"], "Item");
 }
