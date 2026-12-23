@@ -6,21 +6,29 @@ pub mod ctypes;
 pub mod db;
 pub mod engine;
 pub mod error;
+pub mod flow;
 pub mod heuristics;
 pub mod libs;
+pub mod program;
 pub mod types;
 
+pub use ctypes::{CType, DataModel, Field, FuncSig, Param, TypeDef, TypeKind, TypeLibrary};
 pub use db::{
     EditEntry, EditKind, EditSource, EditStatus, NewEdit, ProjectAnnotations, ProjectDb,
     RecoveredType,
 };
 pub use engine::AnalysisEngine;
 pub use error::{CoreError, CoreResult};
+pub use flow::{Block, EdgeKind, Flow, FlowGraph};
 pub use heuristics::{
     HeuristicKind, HeuristicReport, InferredOverlay, analyze_function_heuristics,
     infer_calling_convention,
 };
+pub use program::{
+    CodeLine, CodeToken, DataSymbol, Decompilation, ExportInfo, ImportInfo, LocalVar,
+    SourceLocation, StringInfo, TextEncoding, TokenKind, Xref, XrefKind, XrefTable,
+};
 pub use types::{
     Address, ArchKind, BinaryFormat, BinaryInfo, CallEdge, CallGraph, CallingConventionHint,
-    FunctionInfo, FunctionOrigin, Instruction, SectionInfo, sha256_hex,
+    FunctionInfo, FunctionOrigin, Instruction, SectionInfo, is_auto_name, sha256_hex,
 };

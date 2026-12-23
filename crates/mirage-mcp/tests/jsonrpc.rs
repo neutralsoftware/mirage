@@ -34,21 +34,17 @@ impl MockEngine {
                 entry_point: Some(0x140001000),
                 is_stripped: true,
                 sections: vec![],
+debug_info: None,
             },
             functions: vec![
                 FunctionInfo {
-                    address: 0x140001000,
-                    name: "FUN_140001000".to_string(),
-                    raw_symbol: None,
                     size_hint: Some(32),
-                    origin: FunctionOrigin::Discovered,
+                    ..FunctionInfo::new(0x140001000, "FUN_140001000", FunctionOrigin::Discovered)
                 },
                 FunctionInfo {
-                    address: 0x140001200,
-                    name: "log_varargs".to_string(),
                     raw_symbol: Some("log_varargs".to_string()),
                     size_hint: Some(48),
-                    origin: FunctionOrigin::SymbolTable,
+                    ..FunctionInfo::new(0x140001200, "log_varargs", FunctionOrigin::SymbolTable)
                 },
             ],
             instructions: vec![
@@ -102,7 +98,12 @@ impl AnalysisEngine for MockEngine {
 
     fn disassemble(&self, addr: u64, count: usize) -> CoreResult<Vec<Instruction>> {
         let _ = addr;
-        Ok(self.instructions.iter().take(count.min(3)).cloned().collect())
+        Ok(self
+            .instructions
+            .iter()
+            .take(count.min(3))
+            .cloned()
+            .collect())
     }
 
     fn disassemble_unbounded(&self, addr: u64, count: usize) -> CoreResult<Vec<Instruction>> {
@@ -166,9 +167,8 @@ fn initialize_ping_and_list_tools() {
     );
     assert_eq!(init["result"]["serverInfo"]["name"], "mirage-mcp");
 
-    let notif = server.handle_json_line(
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-    );
+    let notif =
+        server.handle_json_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     assert!(notif.is_none());
 
     let ping = call_rpc(
@@ -228,7 +228,12 @@ fn read_tools_over_jsonrpc() {
     );
     assert_eq!(disasm_num["count"], 4);
 
-    let decomp = call_tool(&server, 5, "get_decompile", json!({ "addr": "0x140001200" }));
+    let decomp = call_tool(
+        &server,
+        5,
+        "get_decompile",
+        json!({ "addr": "0x140001200" }),
+    );
     assert!(
         decomp["raw_c"]
             .as_str()
@@ -316,15 +321,31 @@ fn staged_write_tools_never_silently_mutate_state() {
     let comment_id = c["edit_id"].as_i64().unwrap();
     {
         let mut guard = db.lock().unwrap();
-        assert_eq!(guard.accept_edit(rename_id).unwrap().status, EditStatus::Accepted);
-        assert_eq!(guard.reject_edit(comment_id).unwrap().status, EditStatus::Rejected);
+        assert_eq!(
+            guard.accept_edit(rename_id).unwrap().status,
+            EditStatus::Accepted
+        );
+        assert_eq!(
+            guard.reject_edit(comment_id).unwrap().status,
+            EditStatus::Rejected
+        );
     }
 
-    let fns = call_tool(&server, 4, "list_functions", json!({ "filter": "entry_dispatch" }));
+    let fns = call_tool(
+        &server,
+        4,
+        "list_functions",
+        json!({ "filter": "entry_dispatch" }),
+    );
     assert_eq!(fns["total"], 1);
     assert_eq!(fns["functions"][0]["accepted_name"], "entry_dispatch");
 
-    let decomp = call_tool(&server, 5, "get_decompile", json!({ "addr": "0x140001000" }));
+    let decomp = call_tool(
+        &server,
+        5,
+        "get_decompile",
+        json!({ "addr": "0x140001000" }),
+    );
     assert_eq!(decomp["accepted_rename"], "entry_dispatch");
 
     // Undo removes accepted rename cleanly.
@@ -332,8 +353,12 @@ fn staged_write_tools_never_silently_mutate_state() {
         let mut guard = db.lock().unwrap();
         guard.undo(MOCK_HASH).unwrap().unwrap();
     }
-    let fns_after_undo =
-        call_tool(&server, 6, "list_functions", json!({ "filter": "entry_dispatch" }));
+    let fns_after_undo = call_tool(
+        &server,
+        6,
+        "list_functions",
+        json!({ "filter": "entry_dispatch" }),
+    );
     assert_eq!(fns_after_undo["total"], 0);
 }
 
@@ -365,9 +390,12 @@ fn error_handling_and_stdio_roundtrip() {
 
     let input = concat!(
         "\n",
-        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "\n",
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        "\n",
     );
     let mut out = Vec::new();
     server.serve_stdio(Cursor::new(input), &mut out).unwrap();
@@ -381,11 +409,8 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "mirage_mcp_e2e_{}_{}",
-            std::process::id(),
-            label
-        ));
+        let path =
+            std::env::temp_dir().join(format!("mirage_mcp_e2e_{}_{}", std::process::id(), label));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -424,7 +449,12 @@ fn end_to_end_ghidra_mcp_session() {
     assert!(funcs["total"].as_u64().unwrap() >= 1);
     let helper_addr = funcs["functions"][0]["address_hex"].as_str().unwrap();
 
-    let disasm = call_tool(&server, 2, "get_disasm", json!({ "addr": helper_addr, "limit": 64 }));
+    let disasm = call_tool(
+        &server,
+        2,
+        "get_disasm",
+        json!({ "addr": helper_addr, "limit": 64 }),
+    );
     assert!(disasm["count"].as_u64().unwrap() >= 1);
 
     let decomp = call_tool(&server, 3, "get_decompile", json!({ "addr": helper_addr }));

@@ -1,12 +1,20 @@
 use std::path::Path;
+use std::sync::Arc;
 
-use crate::error::CoreResult;
+use crate::ctypes::{DataModel, TypeLibrary};
+use crate::db::ProjectAnnotations;
+use crate::error::{CoreError, CoreResult};
+use crate::program::{
+    DataSymbol, Decompilation, ExportInfo, ImportInfo, SourceLocation, StringInfo, XrefTable,
+};
 use crate::types::{BinaryInfo, CallGraph, FunctionInfo, Instruction};
 
 /// Backend-agnostic static-analysis interface consumed by `mirage-mcp` and `mirage-app`.
 ///
 /// Implementations must be safe to move and share across worker threads so UI event loops
 /// never block on binary parsing, decoding, decompilation, or CFG extraction.
+///
+/// Methods with a default body are optional capabilities.
 pub trait AnalysisEngine: Send + Sync {
     fn load_binary(&mut self, path: &Path) -> CoreResult<()>;
     fn binary_info(&self) -> Option<&BinaryInfo>;
@@ -17,7 +25,55 @@ pub trait AnalysisEngine: Send + Sync {
     }
     fn decompile(&self, addr: u64) -> CoreResult<String>;
     fn call_graph(&self) -> CoreResult<CallGraph>;
-    fn rename_symbol(&self, _addr: u64, _new_name: &str) -> CoreResult<()> {
-        Ok(())
+
+    /// Decompiled code with tokens, addresses and variables.
+    fn decompile_function(&self, addr: u64) -> CoreResult<Decompilation> {
+        Ok(Decompilation::from_text(addr, &self.decompile(addr)?))
+    }
+
+    /// Makes the engine reflect exactly these edits. Edits applied earlier and absent now are
+    /// undone, so this is also how undo reaches the engine. Problems with single edits, such as a
+    /// signature that does not parse, are returned as messages rather than failing the rest.
+    fn apply_annotations(&self, _annotations: &ProjectAnnotations) -> CoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn xrefs(&self) -> CoreResult<Arc<XrefTable>> {
+        Ok(Arc::default())
+    }
+    fn strings(&self) -> CoreResult<Arc<Vec<StringInfo>>> {
+        Ok(Arc::default())
+    }
+    fn imports(&self) -> CoreResult<Vec<ImportInfo>> {
+        Ok(Vec::new())
+    }
+    fn exports(&self) -> CoreResult<Vec<ExportInfo>> {
+        Ok(Vec::new())
+    }
+    fn data_symbols(&self) -> CoreResult<Vec<DataSymbol>> {
+        Ok(Vec::new())
+    }
+
+    /// Types from debug information and imported headers.
+    fn types(&self) -> CoreResult<TypeLibrary> {
+        Ok(TypeLibrary::default())
+    }
+    fn data_model(&self) -> DataModel {
+        DataModel::LP64
+    }
+
+    /// Up to `len` bytes of the image; shorter at the end of a section, empty when unmapped.
+    fn read_bytes(&self, _addr: u64, _len: usize) -> CoreResult<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn source_location(&self, _addr: u64) -> Option<SourceLocation> {
+        None
+    }
+
+    /// Reads symbols from a separate file (PDB, dSYM, `.debug`) and returns a summary.
+    fn load_debug_info(&mut self, _path: &Path) -> CoreResult<String> {
+        Err(CoreError::LoadFailed(
+            "this engine cannot read separate debug files".into(),
+        ))
     }
 }

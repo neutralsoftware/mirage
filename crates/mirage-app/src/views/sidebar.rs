@@ -271,6 +271,7 @@ pub fn render_sidebar(
 
 fn origin_badge(origin: FunctionOrigin) -> &'static str {
     match origin {
+        FunctionOrigin::DebugInfo => "dbg",
         FunctionOrigin::SymbolTable => "SYM",
         FunctionOrigin::DynamicSymbol => "DYN",
         FunctionOrigin::ImportStub => "IMP",

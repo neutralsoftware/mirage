@@ -58,10 +58,14 @@ pub struct BinaryInfo {
     pub entry_point: Option<Address>,
     pub is_stripped: bool,
     pub sections: Vec<SectionInfo>,
+    /// Where names, types and lines came from, such as `DWARF, 214 functions`.
+    #[serde(default)]
+    pub debug_info: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FunctionOrigin {
+    DebugInfo,
     SymbolTable,
     DynamicSymbol,
     ImportStub,
@@ -78,6 +82,42 @@ pub struct FunctionInfo {
     pub raw_symbol: Option<String>,
     pub size_hint: Option<u64>,
     pub origin: FunctionOrigin,
+    /// Prototype known from debug information, a library header or the user.
+    #[serde(default)]
+    pub signature: Option<String>,
+    /// Library an imported function comes from.
+    #[serde(default)]
+    pub library: Option<String>,
+    /// A clue about an unnamed function, such as a string it uses.
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+impl FunctionInfo {
+    pub fn new(address: Address, name: impl Into<String>, origin: FunctionOrigin) -> Self {
+        Self {
+            address,
+            name: name.into(),
+            raw_symbol: None,
+            size_hint: None,
+            origin,
+            signature: None,
+            library: None,
+            hint: None,
+        }
+    }
+
+    /// Whether the name was made up from the address.
+    pub fn is_auto_named(&self) -> bool {
+        is_auto_name(&self.name)
+    }
+}
+
+pub fn is_auto_name(name: &str) -> bool {
+    ["sub_", "FUN_", "func_0x", "entry_"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

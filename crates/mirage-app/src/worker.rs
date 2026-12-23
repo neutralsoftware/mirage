@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -226,7 +225,6 @@ struct WorkerState {
     db: Option<ProjectDb>,
     db_path: Option<PathBuf>,
     binary_hash: Option<String>,
-    original_names: BTreeMap<u64, String>,
     last_disasm_limit: usize,
     last_unbounded: bool,
 }
@@ -281,15 +279,12 @@ impl WorkerState {
         })
     }
 
-    fn sync_engine_rename(&self, entry: &EditEntry, restored_value: Option<&str>) {
-        if entry.kind != EditKind::Rename {
-            return;
-        }
-        let target_name =
-            restored_value.or_else(|| self.original_names.get(&entry.address).map(String::as_str));
-        if let Some(name) = target_name {
-            let _ = self.engine.rename_symbol(entry.address, name);
-        }
+    /// Makes the engine reflect the accepted edits. Returns what it could not apply.
+    fn sync_engine(&self) -> Result<Vec<String>, String> {
+        let annotations = self.read_db_state()?.annotations;
+        self.engine
+            .apply_annotations(&annotations)
+            .map_err(|e| e.to_string())
     }
 
     fn handle_load(
@@ -320,19 +315,12 @@ impl WorkerState {
         let functions = self.engine.functions().map_err(|e| e.to_string())?;
         let call_graph = self.engine.call_graph().unwrap_or_default();
 
-        self.original_names = functions
-            .iter()
-            .map(|f| (f.address, f.name.clone()))
-            .collect();
         self.binary_hash = Some(info.binary_hash.clone());
         self.db_path = Some(db_path.clone());
         self.db = Some(db);
 
         let db_state = self.read_db_state()?;
-        // Sync any previously accepted renames back into the fresh engine instance.
-        for (&addr, name) in &db_state.annotations.renames {
-            let _ = self.engine.rename_symbol(addr, name);
-        }
+        self.sync_engine()?;
 
         Ok(LoadedProjectSnapshot {
             info,
@@ -380,7 +368,6 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
         db: None,
         db_path: None,
         binary_hash: None,
-        original_names: BTreeMap::new(),
         last_disasm_limit: 256,
         last_unbounded: false,
     };
@@ -420,7 +407,7 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                         .ok_or_else(|| "no project database open".to_string())?
                         .accept_edit(edit_id)
                         .map_err(|e| e.to_string())?;
-                    state.sync_engine_rename(&entry, Some(&entry.new_value));
+                    state.sync_engine()?;
                     let msg = format!(
                         "Accepted {:?} @ {:#x} → {}",
                         entry.kind, entry.address, entry.new_value
@@ -454,7 +441,7 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                         .map_err(|e| e.to_string())?;
                     match undone {
                         Some(entry) => {
-                            state.sync_engine_rename(&entry, entry.previous_value.as_deref());
+                            state.sync_engine()?;
                             let msg = format!("Undid {:?} @ {:#x}", entry.kind, entry.address);
                             state.build_mutation_snapshot(&entry, active_addr, msg)
                         }
@@ -482,7 +469,7 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                         .map_err(|e| e.to_string())?;
                     match redone {
                         Some(entry) => {
-                            state.sync_engine_rename(&entry, Some(&entry.new_value));
+                            state.sync_engine()?;
                             let msg = format!("Redid {:?} @ {:#x}", entry.kind, entry.address);
                             state.build_mutation_snapshot(&entry, active_addr, msg)
                         }
@@ -522,7 +509,7 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                             confidence: None,
                         })
                         .map_err(|e| e.to_string())?;
-                    state.sync_engine_rename(&entry, Some(&entry.new_value));
+                    state.sync_engine()?;
                     let msg = format!("Saved {:?} @ {:#x}", kind, entry.address);
                     state.build_mutation_snapshot(
                         &entry,
@@ -544,6 +531,7 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
 mod tests {
     use super::*;
     use mirage_core::{ArchKind, BinaryFormat, CoreResult, FunctionOrigin};
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     struct MockWorkerEngine {
@@ -574,6 +562,7 @@ mod tests {
                 entry_point: Some(0x1000),
                 is_stripped: true,
                 sections: vec![],
+                debug_info: None,
             });
             Ok(())
         }
@@ -587,11 +576,8 @@ mod tests {
             Ok(guard
                 .iter()
                 .map(|(&addr, name)| FunctionInfo {
-                    address: addr,
-                    name: name.clone(),
-                    raw_symbol: None,
                     size_hint: Some(16),
-                    origin: FunctionOrigin::Discovered,
+                    ..FunctionInfo::new(addr, name.clone(), FunctionOrigin::Discovered)
                 })
                 .collect())
         }
@@ -620,12 +606,11 @@ mod tests {
             Ok(CallGraph::default())
         }
 
-        fn rename_symbol(&self, addr: u64, new_name: &str) -> CoreResult<()> {
-            self.names
-                .lock()
-                .unwrap()
-                .insert(addr, new_name.to_string());
-            Ok(())
+        fn apply_annotations(&self, annotations: &ProjectAnnotations) -> CoreResult<Vec<String>> {
+            let mut names = self.names.lock().unwrap();
+            let name = annotations.renames.get(&0x1000).cloned();
+            names.insert(0x1000, name.unwrap_or_else(|| "FUN_1000".into()));
+            Ok(Vec::new())
         }
     }
 

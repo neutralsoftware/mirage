@@ -17,10 +17,26 @@ pub struct DataModel {
 }
 
 impl DataModel {
-    pub const LP64: Self = Self { pointer: 8, long: 8, wchar: 4 };
-    pub const LLP64: Self = Self { pointer: 8, long: 4, wchar: 2 };
-    pub const ILP32: Self = Self { pointer: 4, long: 4, wchar: 4 };
-    pub const WIN32: Self = Self { pointer: 4, long: 4, wchar: 2 };
+    pub const LP64: Self = Self {
+        pointer: 8,
+        long: 8,
+        wchar: 4,
+    };
+    pub const LLP64: Self = Self {
+        pointer: 8,
+        long: 4,
+        wchar: 2,
+    };
+    pub const ILP32: Self = Self {
+        pointer: 4,
+        long: 4,
+        wchar: 4,
+    };
+    pub const WIN32: Self = Self {
+        pointer: 4,
+        long: 4,
+        wchar: 2,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,11 +44,20 @@ pub enum CType {
     Void,
     Bool,
     Char,
-    WChar { size: u8 },
-    Int { size: u8, signed: bool },
-    Float { size: u8 },
+    WChar {
+        size: u8,
+    },
+    Int {
+        size: u8,
+        signed: bool,
+    },
+    Float {
+        size: u8,
+    },
     /// Storage whose type could not be described.
-    Unknown { size: u64 },
+    Unknown {
+        size: u64,
+    },
     /// A struct, union, enum or typedef looked up by name.
     Named(String),
     Pointer(Box<CType>),
@@ -142,9 +167,19 @@ pub struct Field {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeKind {
-    Struct { size: u64, fields: Vec<Field> },
-    Union { size: u64, fields: Vec<Field> },
-    Enum { size: u8, signed: bool, variants: Vec<(String, i64)> },
+    Struct {
+        size: u64,
+        fields: Vec<Field>,
+    },
+    Union {
+        size: u64,
+        fields: Vec<Field>,
+    },
+    Enum {
+        size: u8,
+        signed: bool,
+        variants: Vec<(String, i64)>,
+    },
     Typedef(CType),
     /// Declared but never defined.
     Opaque,
@@ -215,10 +250,12 @@ impl TypeLibrary {
         }
         // `typedef struct node node;` adds nothing in a model with a single namespace.
         if matches!(&kind, TypeKind::Typedef(CType::Named(target)) if target == name) {
-            self.types.entry(name.to_string()).or_insert_with(|| TypeDef {
-                name: name.to_string(),
-                kind: TypeKind::Opaque,
-            });
+            self.types
+                .entry(name.to_string())
+                .or_insert_with(|| TypeDef {
+                    name: name.to_string(),
+                    kind: TypeKind::Opaque,
+                });
             return;
         }
         self.types.insert(
@@ -268,9 +305,14 @@ impl TypeLibrary {
             CType::Float { size: 10 } if model.pointer == 4 => Some((12, 4)),
             CType::Float { size: 10 } => Some((16, 16)),
             CType::Float { size } => scalar(u64::from(*size)),
-            CType::Unknown { size } => {
-                Some((*size, if size.is_power_of_two() && *size <= 8 { *size } else { 1 }))
-            }
+            CType::Unknown { size } => Some((
+                *size,
+                if size.is_power_of_two() && *size <= 8 {
+                    *size
+                } else {
+                    1
+                },
+            )),
             CType::Pointer(_) => scalar(u64::from(model.pointer)),
             CType::Array(element, len) => {
                 let (size, align) = self.layout_within(element, model, depth + 1)?;

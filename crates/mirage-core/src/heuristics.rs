@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Address, ArchKind, BinaryFormat, BinaryInfo, CallingConventionHint, Instruction};
+use crate::types::{
+    Address, ArchKind, BinaryFormat, BinaryInfo, CallingConventionHint, Instruction,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HeuristicKind {
@@ -362,6 +364,7 @@ mod tests {
             entry_point: Some(0x140001000),
             is_stripped: true,
             sections: vec![],
+            debug_info: None,
         }
     }
 
@@ -396,7 +399,12 @@ mod tests {
             .collect();
         assert_eq!(
             spills,
-            vec!["param_1_home", "param_2_home", "param_3_home", "param_4_home"]
+            vec![
+                "param_1_home",
+                "param_2_home",
+                "param_3_home",
+                "param_4_home"
+            ]
         );
 
         assert!(

@@ -15,9 +15,7 @@ fn parse_args() -> anyhow::Result<(PathBuf, PathBuf)> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--binary" => {
-                let path = args
-                    .next()
-                    .context("expected path after --binary")?;
+                let path = args.next().context("expected path after --binary")?;
                 binary = Some(PathBuf::from(path));
             }
             "--db" => {

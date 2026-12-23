@@ -45,11 +45,8 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "mirage_smoke_{}_{}",
-            std::process::id(),
-            label
-        ));
+        let path =
+            std::env::temp_dir().join(format!("mirage_smoke_{}_{}", std::process::id(), label));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -91,15 +88,25 @@ fn print_disasm_and_decompile(label: &str, engine: &GhidraEngine, addr: u64) {
     let insns = engine
         .disassemble(addr, 128)
         .unwrap_or_else(|e| panic!("[{label}] disassemble failed at {addr:#x}: {e}"));
-    assert!(!insns.is_empty(), "[{label}] expected non-empty disassembly at {addr:#x}");
+    assert!(
+        !insns.is_empty(),
+        "[{label}] expected non-empty disassembly at {addr:#x}"
+    );
     assert!(
         insns.len() < 128,
         "[{label}] expected bounded disassembly (<128 insns), got {}",
         insns.len()
     );
-    println!("\n=== [{label}] Disassembly @ {addr:#x} ({} insns) ===", insns.len());
+    println!(
+        "\n=== [{label}] Disassembly @ {addr:#x} ({} insns) ===",
+        insns.len()
+    );
     for insn in &insns {
-        assert!(!insn.bytes.is_empty(), "[{label}] empty raw bytes at {:#x}", insn.address);
+        assert!(
+            !insn.bytes.is_empty(),
+            "[{label}] empty raw bytes at {:#x}",
+            insn.address
+        );
         println!(
             "  {:#010x} | {:<18} | {:<8} {}",
             insn.address,
@@ -112,7 +119,10 @@ fn print_disasm_and_decompile(label: &str, engine: &GhidraEngine, addr: u64) {
     let c_code = engine
         .decompile(addr)
         .unwrap_or_else(|e| panic!("[{label}] decompile failed at {addr:#x}: {e}"));
-    assert!(!c_code.trim().is_empty(), "[{label}] expected non-empty decompiled C");
+    assert!(
+        !c_code.trim().is_empty(),
+        "[{label}] expected non-empty decompiled C"
+    );
     println!("=== [{label}] Decompiled C @ {addr:#x} ===\n{c_code}");
 }
 
@@ -138,7 +148,9 @@ fn smoke_native_macho_unstripped_and_stripped() {
 
     // Unstripped Mach-O
     let mut engine = GhidraEngine::new();
-    engine.load_binary(&unstripped).expect("load unstripped macho");
+    engine
+        .load_binary(&unstripped)
+        .expect("load unstripped macho");
     let info = engine.binary_info().expect("binary info");
     assert_eq!(info.format, BinaryFormat::MachO64);
     assert!(info.entry_point.is_some());
@@ -166,11 +178,18 @@ fn smoke_native_macho_unstripped_and_stripped() {
     let s_info = stripped_engine.binary_info().expect("stripped binary info");
     assert_eq!(s_info.format, BinaryFormat::MachO64);
     assert!(s_info.entry_point.is_some());
-    let s_funcs = stripped_engine.functions().expect("list stripped macho functions");
-    assert!(!s_funcs.is_empty(), "expected discovered or fallback functions in stripped Mach-O");
+    let s_funcs = stripped_engine
+        .functions()
+        .expect("list stripped macho functions");
+    assert!(
+        !s_funcs.is_empty(),
+        "expected discovered or fallback functions in stripped Mach-O"
+    );
     let s_target = s_info.entry_point.unwrap();
     print_disasm_and_decompile("macho-stripped", &stripped_engine, s_target);
-    let s_cg = stripped_engine.call_graph().expect("call graph on stripped macho");
+    let s_cg = stripped_engine
+        .call_graph()
+        .expect("call graph on stripped macho");
     println!(
         "[macho-stripped] lang={} stripped={} funcs={} edges={}",
         s_info.language_id,
@@ -301,7 +320,10 @@ fn smoke_stripped_elf_x86_64() {
     assert!(info.entry_point.is_some(), "expected ELF64 entry point");
 
     let funcs = engine.functions().expect("ELF64 functions");
-    assert!(!funcs.is_empty(), "expected non-empty functions on stripped ELF64");
+    assert!(
+        !funcs.is_empty(),
+        "expected non-empty functions on stripped ELF64"
+    );
     let entry = info.entry_point.unwrap();
     println!(
         "[elf64-stripped] lang={} image_base={:#x} entry={:#x} stripped={} funcs={}",

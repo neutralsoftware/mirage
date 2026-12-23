@@ -78,7 +78,13 @@ mod tests {
     #[test]
     fn decorated_names_find_their_prototype() {
         let library = standard_library(BinaryFormat::Pe32, DataModel::WIN32);
-        for name in ["printf", "_printf", "__imp_printf", "_Sleep@4", "malloc@GLIBC_2.2.5"] {
+        for name in [
+            "printf",
+            "_printf",
+            "__imp_printf",
+            "_Sleep@4",
+            "malloc@GLIBC_2.2.5",
+        ] {
             assert!(find_prototype(&library, name).is_some(), "{name}");
         }
         assert!(find_prototype(&library, "sub_401000").is_none());

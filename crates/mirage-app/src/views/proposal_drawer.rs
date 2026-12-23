@@ -133,6 +133,9 @@ pub fn render_proposal_drawer(
                                         format!("Type · {}", entry.slot)
                                     }
                                 }
+                            EditKind::LocalRename => "Local".to_string(),
+                            EditKind::TypeHeader => "Types".to_string(),
+                            EditKind::Bookmark => "Bookmark".to_string(),
                             };
                             let prev_text = entry
                                 .previous_value

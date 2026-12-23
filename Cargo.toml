@@ -16,6 +16,12 @@ license = "Apache-2.0"
 gpui = "0.2.2"
 ghidra-decompiler = "2.1.0"
 object = "0.41.1"
+gimli = "0.34.1"
+pdb2 = "0.11.0"
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
+rustc-demangle = "0.1.28"
+cpp_demangle = "0.5.1"
+msvc-demangler = "0.11.0"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 anyhow = "1.0.105"
 thiserror = "2.0.24"

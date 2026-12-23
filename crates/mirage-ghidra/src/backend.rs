@@ -1,0 +1,1321 @@
+//! Drives the decompiler: hands it names, types and prototypes, and turns its markup into tokens.
+//!
+//! Symbols are declared lazily. Before a function is decompiled, everything it refers to is
+//! looked up and declared, so opening a program costs the same with and without debug information.
+
+use std::collections::{BTreeMap, HashMap};
+
+use ghidra_decompiler::address::{Address as GhidraAddress, Range};
+use ghidra_decompiler::architecture::{Architecture, ELEM_READONLY};
+use ghidra_decompiler::database::{Database, ScopeId, Symbol, SymbolId};
+use ghidra_decompiler::error::{Error, Result};
+use ghidra_decompiler::fspec::{FuncProto, PrototypePieces};
+use ghidra_decompiler::funcdata::Funcdata;
+use ghidra_decompiler::marshal::{Decoder as _, ElementId, XmlDecode};
+use ghidra_decompiler::op::{OpId, PcodeOp};
+use ghidra_decompiler::opcodes::OpCode;
+use ghidra_decompiler::oplist::LinkedNode;
+use ghidra_decompiler::options::{self, OptionDatabase};
+use ghidra_decompiler::program::{Program, SymbolLoading};
+use ghidra_decompiler::types::{TypeFactory, TypeField, TypeId, TypeMetatype};
+use ghidra_decompiler::varnode::Varnode;
+use mirage_core::{
+    Address, CType, CodeLine, CodeToken, CoreError, CoreResult, DataModel, Decompilation, FuncSig,
+    LocalVar, Param, TokenKind, TypeKind, TypeLibrary,
+};
+
+use crate::markup::{self, Node};
+
+/// A variable at a fixed offset from the stack pointer on entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackLocal {
+    pub name: String,
+    pub ty: CType,
+    pub offset: i64,
+}
+
+/// What the decompiler should know about one function.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FunctionFacts {
+    pub name: String,
+    pub sig: Option<FuncSig>,
+    pub stdcall: bool,
+    pub locals: Vec<StackLocal>,
+}
+
+/// Edits to the variables of one function, keyed by their original names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LocalEdits {
+    pub names: BTreeMap<String, String>,
+    pub types: BTreeMap<String, CType>,
+}
+
+impl LocalEdits {
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.types.is_empty()
+    }
+}
+
+/// Questions the decompiler asks about the program.
+pub trait Surroundings {
+    /// Address of a printed function or global name.
+    fn resolve(&self, name: &str) -> Option<Address>;
+    fn text_at(&self, address: Address) -> Option<String>;
+}
+
+pub struct Backend {
+    program: Program,
+    model: DataModel,
+    types: TypeLibrary,
+    lowered: HashMap<String, TypeId>,
+    functions: HashMap<Address, SymbolId>,
+    declared: HashMap<Address, FunctionFacts>,
+    data: HashMap<Address, (String, Option<CType>)>,
+    constants: HashMap<Address, bool>,
+    /// Locals from debug information, by function. They stay locked in the function's scope.
+    debug_locals: HashMap<Address, Vec<SymbolId>>,
+}
+
+impl Backend {
+    pub fn new(name: &str, image: Vec<u8>, model: DataModel, full: bool) -> CoreResult<Self> {
+        let loading = if full {
+            SymbolLoading::Full
+        } else {
+            SymbolLoading::Loader
+        };
+        let program = Program::from_image_with(name, image, None, loading).map_err(|err| {
+            CoreError::LoadFailed(format!(
+                "the decompiler cannot load '{name}': {}",
+                err.explain()
+            ))
+        })?;
+        let mut backend = Self {
+            program,
+            model,
+            types: TypeLibrary::default(),
+            lowered: HashMap::new(),
+            functions: HashMap::new(),
+            declared: HashMap::new(),
+            data: HashMap::new(),
+            constants: HashMap::new(),
+            debug_locals: HashMap::new(),
+        };
+        guard(0, || backend.configure())?;
+        Ok(backend)
+    }
+
+    pub fn program(&self) -> &Program {
+        &self.program
+    }
+
+    pub fn program_mut(&mut self) -> &mut Program {
+        &mut self.program
+    }
+
+    /// Replaces the known types. Call before anything is declared.
+    pub fn set_types(&mut self, types: TypeLibrary) {
+        self.types = types;
+    }
+
+    fn arch(&mut self) -> &mut Architecture {
+        self.program.architecture()
+    }
+
+    fn configure(&mut self) -> Result<()> {
+        let glb = self.program.architecture();
+        for symbol in glb.function_symbols_address_order()? {
+            let table = glb.symboltab_ref()?;
+            let entry = table.symbol_get_first_whole_map(symbol)?;
+            let address = table.entry(entry).get_addr().get_offset();
+            self.functions.insert(address, symbol);
+        }
+        let glb = self.program.architecture();
+        // The backend's names describe sizes. Use the names people write.
+        let int64 = CType::Int {
+            size: 8,
+            signed: true,
+        }
+        .declare("");
+        let mut renames: Vec<(&str, String)> = vec![
+            ("int2", "short".into()),
+            ("int4", "int".into()),
+            ("int8", int64),
+            ("float4", "float".into()),
+            ("float8", "double".into()),
+            ("float10", "long double".into()),
+            ("wchar2", "wchar_t".into()),
+            ("wchar4", "wchar32_t".into()),
+        ];
+        for (old, new) in [
+            ("int1", "int8_t"),
+            ("uint1", "uint8_t"),
+            ("uint2", "uint16_t"),
+        ] {
+            renames.push((old, new.into()));
+        }
+        for size in [4, 8] {
+            renames.push((
+                if size == 4 { "uint4" } else { "uint8" },
+                CType::Int {
+                    size,
+                    signed: false,
+                }
+                .declare(""),
+            ));
+        }
+        for (old, new) in [
+            ("xunknown1", "byte"),
+            ("xunknown2", "word"),
+            ("xunknown4", "dword"),
+            ("xunknown8", "qword"),
+        ] {
+            renames.push((old, new.into()));
+        }
+        // `uint1` becomes `uint8_t` while `uint8` exists, so look all of them up first.
+        let types = glb.types_mut()?;
+        let found: Vec<(TypeId, String)> = renames
+            .into_iter()
+            .filter_map(|(old, new)| Some((types.find_by_name(old)?, new)))
+            .collect();
+        for (id, name) in found {
+            types.set_name(id, &name)?;
+        }
+        for (option, value) in [
+            (options::ELEM_NULLPRINTING, ("on", "")),
+            (options::ELEM_INPLACEOPS, ("on", "")),
+            (ELEM_READONLY, ("on", "")),
+            (options::ELEM_COMMENTSTYLE, ("cplusplus", "")),
+            (options::ELEM_COMMENTINSTRUCTION, ("warning", "off")),
+            (options::ELEM_BRACEFORMAT, ("function", "next")),
+            (options::ELEM_MAXLINEWIDTH, ("110", "")),
+        ] {
+            let id = ElementId::find(option.get_name(), 0);
+            OptionDatabase::set(glb, id, value.0, value.1, "")?;
+        }
+        Ok(())
+    }
+
+    fn code_address(&mut self, address: Address) -> Result<GhidraAddress> {
+        let space = self
+            .arch()
+            .manager
+            .get_default_code_space()
+            .ok_or_else(|| Error::Lowlevel("missing code space".into()))?;
+        Ok(GhidraAddress::new(space, address))
+    }
+
+    fn data_address(&mut self, address: Address) -> Result<GhidraAddress> {
+        let space = self
+            .arch()
+            .manager
+            .get_default_data_space()
+            .ok_or_else(|| Error::Lowlevel("missing data space".into()))?;
+        Ok(GhidraAddress::new(space, address))
+    }
+
+    fn global_scope(&mut self) -> Result<ScopeId> {
+        self.arch()
+            .symboltab_ref()?
+            .get_global_scope()
+            .ok_or_else(|| Error::Lowlevel("missing global scope".into()))
+    }
+
+    /// Declares a function, or updates it when something about it changed.
+    pub fn declare_function(&mut self, address: Address, facts: &FunctionFacts) -> CoreResult<()> {
+        if self.declared.get(&address) == Some(facts) {
+            return Ok(());
+        }
+        guard(address, || self.declare_function_inner(address, facts))
+    }
+
+    fn declare_function_inner(&mut self, address: Address, facts: &FunctionFacts) -> Result<()> {
+        let scope = self.global_scope()?;
+        let symbol = match self.functions.get(&address) {
+            Some(&symbol) => {
+                self.arch()
+                    .symboltab_mut()?
+                    .scope_rename_symbol(scope, symbol, &facts.name)?;
+                symbol
+            }
+            None => {
+                let at = self.code_address(address)?;
+                let symbol = Database::scope_add_function(self.arch(), scope, &at, &facts.name)?;
+                self.functions.insert(address, symbol);
+                symbol
+            }
+        };
+        let previous = self.declared.get(&address).cloned().unwrap_or_default();
+        if previous.sig != facts.sig {
+            self.set_signature(symbol, facts)?;
+        }
+        if previous.locals != facts.locals {
+            self.set_debug_locals(address, symbol, &facts.locals)?;
+        }
+        // The function keeps its own copy of the name for its heading.
+        self.declared.insert(address, facts.clone());
+        Ok(())
+    }
+
+    fn set_signature(&mut self, symbol: SymbolId, facts: &FunctionFacts) -> Result<()> {
+        let pieces = match &facts.sig {
+            Some(sig) => Some(self.pieces(&facts.name, sig, facts.stdcall)?),
+            None => None,
+        };
+        let noreturn = facts.sig.as_ref().is_some_and(|sig| sig.noreturn);
+        self.arch().with_function(symbol, |fd, glb| match pieces {
+            Some(pieces) => {
+                lock_prototype(fd, glb, &pieces)?;
+                fd.get_func_proto_mut().set_no_return(noreturn);
+                Ok(())
+            }
+            None => {
+                unlock_prototype(fd, glb);
+                Ok(())
+            }
+        })
+    }
+
+    fn pieces(&mut self, name: &str, sig: &FuncSig, stdcall: bool) -> Result<PrototypePieces> {
+        let mut intypes = Vec::new();
+        let mut innames = Vec::new();
+        for (n, param) in sig.params.iter().enumerate() {
+            intypes.push(self.lower_param(&param.ty)?);
+            innames.push(match param.name.as_str() {
+                "" => format!("param_{}", n + 1),
+                name => name.to_string(),
+            });
+        }
+        let outtype = Some(self.lower(&sig.ret)?);
+        let glb = self.arch();
+        let model = (stdcall && !sig.variadic)
+            .then_some("__stdcall")
+            .and_then(|name| glb.get_model(name))
+            .or(glb.defaultfp);
+        Ok(PrototypePieces {
+            model,
+            name: name.to_string(),
+            outtype,
+            first_var_arg_slot: if sig.variadic {
+                intypes.len() as i32
+            } else {
+                -1
+            },
+            intypes,
+            innames,
+        })
+    }
+
+    fn set_debug_locals(
+        &mut self,
+        address: Address,
+        symbol: SymbolId,
+        locals: &[StackLocal],
+    ) -> Result<()> {
+        let mut lowered = Vec::new();
+        for local in locals {
+            // A type that cannot be expressed only costs its own variable.
+            if let Ok(ty) = self.lower(&local.ty) {
+                lowered.push((local, ty));
+            }
+        }
+        let old = self.debug_locals.remove(&address).unwrap_or_default();
+        let added = self.arch().with_function(symbol, |fd, glb| {
+            let scope = local_scope(fd)?;
+            for symbol in old {
+                glb.symboltab_mut()?.scope_remove_symbol(scope, symbol);
+            }
+            let stack = glb
+                .manager
+                .get_stack_space()
+                .ok_or_else(|| Error::Lowlevel("missing stack space".into()))?;
+            let mask = stack.get_highest();
+            let mut added = Vec::new();
+            for (local, ty) in lowered {
+                let at = GhidraAddress::new(stack.clone(), local.offset as u64 & mask);
+                let table = glb.symboltab_ref()?;
+                if table
+                    .scope_find_addr(scope, &at, &GhidraAddress::invalid())
+                    .is_some()
+                {
+                    continue; // Scopes that reuse a slot cannot both be shown.
+                }
+                let entry = Database::scope_add_symbol_at(
+                    glb,
+                    scope,
+                    &local.name,
+                    Some(ty),
+                    &at,
+                    &GhidraAddress::invalid(),
+                )?;
+                let id = glb.symboltab_ref()?.entry(entry).get_symbol();
+                lock_symbol(glb, scope, id)?;
+                added.push(id);
+            }
+            Ok(added)
+        })?;
+        self.debug_locals.insert(address, added);
+        Ok(())
+    }
+
+    /// Declares a global object. Unknown types get a placeholder of the given size.
+    /// Whether loads from here print the value found in the file instead of a variable.
+    pub fn set_constant(&mut self, address: Address, size: u64, constant: bool) -> Result<()> {
+        if self.constants.insert(address, constant) == Some(constant) {
+            return Ok(());
+        }
+        let start = self.data_address(address)?;
+        let Some(space) = start.get_space() else {
+            return Ok(());
+        };
+        let range = Range::new(space.clone(), address, address + size.max(1) - 1);
+        let glb = self.arch();
+        let manager = glb.manager.clone();
+        let symbols = glb.symboltab_mut()?;
+        if constant {
+            symbols.set_property_range(Varnode::READONLY, &range, &manager);
+        } else {
+            symbols.clear_property_range(Varnode::READONLY, &range, &manager);
+        }
+        Ok(())
+    }
+
+    pub fn declare_data(
+        &mut self,
+        address: Address,
+        name: &str,
+        ty: Option<&CType>,
+        size: u64,
+    ) -> CoreResult<()> {
+        let wanted = (name.to_string(), ty.cloned());
+        if self.data.get(&address) == Some(&wanted) {
+            return Ok(());
+        }
+        guard(address, || {
+            let id = match ty {
+                Some(ty) => self.lower(ty)?,
+                None => self.lower(&match size {
+                    2 | 4 | 8 => CType::Unknown { size },
+                    0 | 1 => CType::Unknown { size: 1 },
+                    n => CType::Array(Box::new(CType::Unknown { size: 1 }), n.min(1 << 20)),
+                })?,
+            };
+            let scope = self.global_scope()?;
+            let at = self.data_address(address)?;
+            let glb = self.arch();
+            let nowhere = GhidraAddress::invalid();
+            if let Some(entry) = glb.symboltab_ref()?.scope_find_addr(scope, &at, &nowhere) {
+                let old = glb.symboltab_ref()?.entry(entry).get_symbol();
+                if glb.symboltab_ref()?.symbol(old).is_function() {
+                    return Ok(());
+                }
+                glb.symboltab_mut()?.scope_remove_symbol(scope, old);
+            }
+            let span = glb.types_mut()?.get(id).get_size().max(1);
+            while let Some(entry) = glb.symboltab_ref()?.scope_find_overlap(scope, &at, span) {
+                let old = glb.symboltab_ref()?.entry(entry).get_symbol();
+                // A guess never displaces something known.
+                if ty.is_none() || glb.symboltab_ref()?.symbol(old).is_type_locked() {
+                    return Ok(());
+                }
+                if glb.symboltab_ref()?.symbol(old).is_function() {
+                    return Ok(());
+                }
+                glb.symboltab_mut()?.scope_remove_symbol(scope, old);
+            }
+            let entry = Database::scope_add_symbol_at(glb, scope, name, Some(id), &at, &nowhere)?;
+            if ty.is_some() {
+                let id = glb.symboltab_ref()?.entry(entry).get_symbol();
+                lock_symbol(glb, scope, id)?;
+            }
+            Ok(())
+        })?;
+        self.data.insert(address, wanted);
+        Ok(())
+    }
+
+    /// Declares the pointer slot of an imported function that lives at a made-up address.
+    pub fn declare_import(
+        &mut self,
+        slot: Address,
+        stand_in: Address,
+        name: &str,
+    ) -> CoreResult<()> {
+        let wanted = (name.to_string(), None);
+        if self.data.get(&slot) == Some(&wanted) {
+            return Ok(());
+        }
+        guard(slot, || {
+            let scope = self.global_scope()?;
+            let at = self.data_address(slot)?;
+            let target = self.code_address(stand_in)?;
+            let glb = self.arch();
+            if let Some(entry) =
+                glb.symboltab_ref()?
+                    .scope_find_addr(scope, &at, &GhidraAddress::invalid())
+            {
+                let old = glb.symboltab_ref()?.entry(entry).get_symbol();
+                glb.symboltab_mut()?.scope_remove_symbol(scope, old);
+            }
+            Database::scope_add_external_ref(glb, scope, &at, &target, name)?;
+            Ok(())
+        })?;
+        self.data.insert(slot, wanted);
+        Ok(())
+    }
+
+    /// Arrays decay in parameters.
+    fn lower_param(&mut self, ty: &CType) -> Result<TypeId> {
+        match self.types.resolve(ty).clone() {
+            CType::Array(element, _) => self.lower(&element.pointer_to()),
+            sig @ CType::Function(_) => self.lower(&sig.pointer_to()),
+            _ => self.lower(ty),
+        }
+    }
+
+    fn lower(&mut self, ty: &CType) -> Result<TypeId> {
+        let pointer = i32::from(self.model.pointer);
+        let types = self.program.architecture().types_mut()?;
+        match ty {
+            CType::Void => types.get_type_void(),
+            CType::Bool => types.get_base(1, TypeMetatype::Bool),
+            CType::Char => types.get_type_char(1),
+            CType::WChar { size } => types.get_type_char(i32::from(*size)),
+            CType::Int { size, signed } => {
+                let kind = if *signed {
+                    TypeMetatype::Int
+                } else {
+                    TypeMetatype::Uint
+                };
+                match (size, signed) {
+                    (1, true) => types.get_base_no_char(1, kind),
+                    _ => types.get_base(i32::from(*size), kind),
+                }
+            }
+            CType::Float { size } => types.get_base(i32::from(*size), TypeMetatype::Float),
+            CType::Unknown {
+                size: size @ (1 | 2 | 4 | 8),
+            } => types.get_base(*size as i32, TypeMetatype::Unknown),
+            CType::Unknown { size } => {
+                let byte = types.get_base(1, TypeMetatype::Unknown)?;
+                types.get_type_array(array_len(*size)?, byte)
+            }
+            CType::Pointer(target) => {
+                let target = self.lower(target)?;
+                self.arch()
+                    .types_mut()?
+                    .get_type_pointer(pointer, target, 1)
+            }
+            CType::Array(element, len) => {
+                let element = self.lower(element)?;
+                self.arch()
+                    .types_mut()?
+                    .get_type_array(array_len(*len)?, element)
+            }
+            CType::Function(sig) => {
+                let pieces = self.pieces("", sig, false)?;
+                TypeFactory::get_type_code_proto(self.arch(), &pieces)
+            }
+            CType::Named(name) => self.lower_named(name),
+        }
+    }
+
+    fn lower_named(&mut self, name: &str) -> Result<TypeId> {
+        if let Some(&id) = self.lowered.get(name) {
+            return Ok(id);
+        }
+        let kind = self
+            .types
+            .types
+            .get(name)
+            .map_or(TypeKind::Opaque, |def| def.kind.clone());
+        match kind {
+            TypeKind::Typedef(target) => {
+                let target = self.lower(&target)?;
+                // A struct can refer to a typedef that is being lowered right now.
+                if let Some(&id) = self.lowered.get(name) {
+                    return Ok(id);
+                }
+                let types = self.arch().types_mut()?;
+                let id = match types.find_by_name(name) {
+                    // `int32_t` and friends are already what the backend calls them.
+                    Some(existing) => existing,
+                    None => types.get_typedef(target, name, 0, 0)?,
+                };
+                self.lowered.insert(name.to_string(), id);
+                Ok(id)
+            }
+            TypeKind::Enum {
+                size,
+                signed,
+                variants,
+            } => {
+                let types = self.arch().types_mut()?;
+                // The size of new enums is a setting, which can only be changed through markup.
+                let config = format!("<enum size=\"{size}\" signed=\"{signed}\"/>");
+                let mut decoder = XmlDecode::new(None, 0);
+                decoder.ingest_stream(config.as_bytes())?;
+                types.parse_enum_config(&mut decoder)?;
+                let id = types.get_type_enum(name)?;
+                let mask = if size >= 8 {
+                    u64::MAX
+                } else {
+                    (1 << (u32::from(size) * 8)) - 1
+                };
+                // The first name of a value wins, as aliases usually come later.
+                let mut values = BTreeMap::new();
+                for (variant, value) in &variants {
+                    values
+                        .entry(*value as u64 & mask)
+                        .or_insert_with(|| variant.clone());
+                }
+                types.set_enum_values(&values, id);
+                self.lowered.insert(name.to_string(), id);
+                Ok(id)
+            }
+            TypeKind::Opaque => {
+                let id = self.arch().types_mut()?.get_type_struct(name)?;
+                self.lowered.insert(name.to_string(), id);
+                Ok(id)
+            }
+            TypeKind::Struct { size, fields } => {
+                let id = self.arch().types_mut()?.get_type_struct(name)?;
+                self.lowered.insert(name.to_string(), id);
+                let mut layout = Layout::default();
+                for field in &fields {
+                    // Bit-fields share their storage unit, which is named after the first.
+                    if field.offset < layout.end || field.offset >= size {
+                        continue;
+                    }
+                    let ty = self.lower(&field.ty)?;
+                    let types = self.arch().types_mut()?;
+                    let field_size = types.get(ty).get_size().max(0) as u64;
+                    if field_size == 0 || field.offset + field_size > size {
+                        continue;
+                    }
+                    layout.pad(types, field.offset)?;
+                    let align = types.get(ty).get_alignment().max(1) as u64;
+                    if field.offset % align == 0 {
+                        layout.push(&field.name, ty, field.offset + field_size);
+                    } else {
+                        // The backend cannot misalign a field. Bytes keep the layout right.
+                        layout.push_bytes(types, &field.name, field_size)?;
+                    }
+                }
+                if !layout.fields.is_empty() || size > 0 {
+                    let types = self.arch().types_mut()?;
+                    let align = layout.align(types);
+                    if size.next_multiple_of(align) != layout.end.next_multiple_of(align) {
+                        layout.pad(types, size)?;
+                    }
+                    types.assign_raw_fields_struct(id, &mut layout.fields, &mut [])?;
+                }
+                Ok(id)
+            }
+            TypeKind::Union { fields, .. } => {
+                let id = self.arch().types_mut()?.get_type_union(name)?;
+                self.lowered.insert(name.to_string(), id);
+                let mut lowered = Vec::new();
+                for (n, field) in fields.iter().enumerate() {
+                    let ty = self.lower(&field.ty)?;
+                    if self.arch().types_mut()?.get(ty).get_size() > 0 {
+                        lowered.push(TypeField::new(n as i32, 0, &field.name, ty));
+                    }
+                }
+                if !lowered.is_empty() {
+                    self.arch()
+                        .types_mut()?
+                        .assign_raw_fields_union(id, &mut lowered)?;
+                }
+                Ok(id)
+            }
+        }
+    }
+
+    pub fn decompile(
+        &mut self,
+        address: Address,
+        edits: &LocalEdits,
+        around: &dyn Surroundings,
+    ) -> CoreResult<Decompilation> {
+        guard(address, || self.decompile_inner(address, edits, around))
+    }
+
+    fn decompile_inner(
+        &mut self,
+        address: Address,
+        edits: &LocalEdits,
+        around: &dyn Surroundings,
+    ) -> Result<Decompilation> {
+        let symbol = *self
+            .functions
+            .get(&address)
+            .ok_or_else(|| Error::Lowlevel("not a known function".into()))?;
+        let mut types = BTreeMap::new();
+        for (name, ty) in &edits.types {
+            types.insert(name.clone(), self.lower(ty)?);
+        }
+        let facts = self.declared.get(&address).cloned().unwrap_or_default();
+        self.type_variadic_calls(symbol, around)?;
+        let (xml, places, original) = self.arch().with_function(symbol, |fd, glb| {
+            if fd.has_no_code() {
+                return Err(Error::Lowlevel("there is no code here".into()));
+            }
+            let result = analyze(fd, glb)
+                .and_then(|()| {
+                    if edits.is_empty() {
+                        Ok(Edited::default())
+                    } else {
+                        apply_edits(fd, glb, edits, &types)
+                    }
+                })
+                .and_then(|edited| {
+                    let printed = print(fd, glb)?;
+                    Ok((printed, edited))
+                });
+            glb.clear_analysis(fd);
+            let ((xml, places), edited) = result?;
+            // Edits belong to this run only. The next one starts from the same baseline.
+            let scope = local_scope(fd)?;
+            for id in &edited.symbols {
+                glb.symboltab_mut()?.scope_remove_symbol(scope, *id);
+            }
+            Ok((xml, places, edited))
+        })?;
+        if original.touched_prototype || !original.debug_locals_intact {
+            self.set_signature(symbol, &facts)?;
+        }
+        if !original.debug_locals_intact {
+            self.debug_locals.remove(&address);
+            self.set_debug_locals(address, symbol, &facts.locals)?;
+        }
+        let root =
+            markup::parse(&xml).ok_or_else(|| Error::Lowlevel("unreadable markup".into()))?;
+        let mut offsets = HashMap::new();
+        for local in &facts.locals {
+            offsets.insert(local.name.clone(), local.offset);
+        }
+        let reader = Reader {
+            places,
+            around,
+            original: original.names,
+            offsets,
+            declared: Vec::new(),
+            proto: 0..0,
+        };
+        Ok(reader.read(address, &root))
+    }
+
+    /// Gives calls such as `printf("%d", x)` the arguments their format string asks for.
+    /// The prototype alone says `...`, which hides them.
+    fn type_variadic_calls(&mut self, symbol: SymbolId, around: &dyn Surroundings) -> Result<()> {
+        let formatted: HashMap<Address, FunctionFacts> = self
+            .declared
+            .iter()
+            .filter(|(_, facts)| {
+                facts.sig.as_ref().is_some_and(|sig| {
+                    sig.variadic && sig.params.last().is_some_and(|p| p.name == "format")
+                })
+            })
+            .map(|(&address, facts)| (address, facts.clone()))
+            .collect();
+        if formatted.is_empty() {
+            return Ok(());
+        }
+        let calls = self.arch().with_function(symbol, |fd, glb| {
+            if fd.has_no_code() {
+                return Ok(Vec::new());
+            }
+            let result = analyze(fd, glb);
+            let mut calls = Vec::new();
+            for n in 0..fd.num_calls() {
+                let spec = fd.call_spec(fd.get_call_specs(n));
+                let entry = spec.get_entry_address();
+                if entry.is_invalid() {
+                    continue;
+                }
+                let Some(facts) = formatted.get(&entry.get_offset()) else {
+                    continue;
+                };
+                let op = spec.get_op();
+                // Input 0 is the target of the call.
+                let slot = facts.sig.as_ref().map_or(0, |sig| sig.params.len()) as i32;
+                if let Some(text) = constant_input(fd, op, slot).and_then(|at| around.text_at(at)) {
+                    calls.push((fd.op(op).get_addr().clone(), entry.get_offset(), text));
+                }
+            }
+            glb.clear_analysis(fd);
+            result.map(|()| calls)
+        })?;
+        for (site, callee, text) in calls {
+            let facts = &formatted[&callee];
+            let Some(mut sig) = facts.sig.clone() else {
+                continue;
+            };
+            let is_scan = facts.name.contains("scanf");
+            let Some(extra) = crate::format::arguments(&text, is_scan, self.model) else {
+                continue;
+            };
+            let fixed = sig.params.len();
+            sig.params.extend(extra.into_iter().map(|ty| Param {
+                name: String::new(),
+                ty,
+            }));
+            sig.variadic = false;
+            let mut pieces = self.pieces(&facts.name, &sig, facts.stdcall)?;
+            pieces.first_var_arg_slot = fixed as i32;
+            self.arch().with_function(symbol, |fd, glb| {
+                let nothing = glb.types_mut()?.get_type_void()?;
+                let mut proto = FuncProto::default();
+                if let Some(model) = pieces.model {
+                    proto.set_internal(model, nothing, glb);
+                }
+                proto.set_pieces(&pieces, glb)?;
+                proto.set_dotdotdot(false);
+                fd.get_override()
+                    .insert_proto_override(&site, Box::new(proto));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// The value of a call argument when it is a constant, looking through copies.
+fn constant_input(fd: &Funcdata, op: OpId, slot: i32) -> Option<Address> {
+    if slot >= fd.op(op).num_input() {
+        return None;
+    }
+    let mut value = fd.op(op).get_in(slot);
+    for _ in 0..8 {
+        let vn = fd.vn(value);
+        if vn.is_constant() {
+            return Some(vn.get_offset());
+        }
+        let def = fd.op(vn.get_def()?);
+        value = match def.code() {
+            OpCode::Copy | OpCode::Cast => def.get_in(0),
+            // Pointers to globals print as `base + address` with a zero base.
+            OpCode::Ptrsub if fd.vn(def.get_in(0)).is_constant() => def.get_in(1),
+            _ => return None,
+        };
+    }
+    None
+}
+
+/// Fields in order. The backend computes offsets itself, so gaps become explicit padding.
+#[derive(Default)]
+struct Layout {
+    fields: Vec<TypeField>,
+    end: u64,
+}
+
+impl Layout {
+    fn push(&mut self, name: &str, ty: TypeId, end: u64) {
+        self.fields.push(TypeField::new(-1, -1, name, ty));
+        self.end = end;
+    }
+
+    fn push_bytes(&mut self, types: &mut TypeFactory, name: &str, count: u64) -> Result<()> {
+        let byte = types.get_base(1, TypeMetatype::Unknown)?;
+        let ty = types.get_type_array(array_len(count)?, byte)?;
+        self.push(name, ty, self.end + count);
+        Ok(())
+    }
+
+    fn pad(&mut self, types: &mut TypeFactory, to: u64) -> Result<()> {
+        if to > self.end {
+            let name = format!("_pad_{:x}", self.end);
+            self.push_bytes(types, &name, to - self.end)?;
+        }
+        Ok(())
+    }
+
+    fn align(&self, types: &TypeFactory) -> u64 {
+        let aligns = self
+            .fields
+            .iter()
+            .map(|f| types.get(f.tp).get_alignment().max(1) as u64);
+        aligns.max().unwrap_or(1)
+    }
+}
+
+fn too_large() -> Error {
+    Error::Lowlevel("type too large".into())
+}
+
+fn array_len(len: u64) -> Result<i32> {
+    // Flexible array members have no elements, which the backend cannot represent.
+    i32::try_from(len.max(1)).map_err(|_| too_large())
+}
+
+fn local_scope(fd: &Funcdata) -> Result<ScopeId> {
+    fd.get_scope_local()
+        .ok_or_else(|| Error::Lowlevel("function has no scope".into()))
+}
+
+fn lock_symbol(glb: &mut Architecture, scope: ScopeId, id: SymbolId) -> Result<()> {
+    let table = glb
+        .symboltab
+        .as_deref_mut()
+        .ok_or_else(|| Error::Lowlevel("no symbols".into()))?;
+    let types = glb
+        .types
+        .as_deref()
+        .ok_or_else(|| Error::Lowlevel("no types".into()))?;
+    table.scope_set_attribute(types, scope, id, Varnode::NAMELOCK | Varnode::TYPELOCK);
+    Ok(())
+}
+
+fn lock_prototype(
+    fd: &mut Funcdata,
+    glb: &mut Architecture,
+    pieces: &PrototypePieces,
+) -> Result<()> {
+    let mut proto = std::mem::take(fd.get_func_proto_mut());
+    let result = proto.set_pieces(pieces, glb);
+    *fd.get_func_proto_mut() = proto;
+    result
+}
+
+fn unlock_prototype(fd: &mut Funcdata, glb: &mut Architecture) {
+    let mut proto = std::mem::take(fd.get_func_proto_mut());
+    proto.set_input_lock(false, glb);
+    proto.set_output_lock(false, glb);
+    proto.set_model_lock(false);
+    proto.set_no_return(false);
+    *fd.get_func_proto_mut() = proto;
+}
+
+fn analyze(fd: &mut Funcdata, glb: &mut Architecture) -> Result<()> {
+    if fd.is_proc_started() {
+        glb.clear_analysis(fd);
+    }
+    glb.with_current_action(|action, glb| {
+        action.reset(fd, glb);
+        action.perform(fd, glb)
+    })
+    .map(|_| ())
+}
+
+struct Edited {
+    /// New name to original name.
+    names: HashMap<String, String>,
+    symbols: Vec<SymbolId>,
+    touched_prototype: bool,
+    debug_locals_intact: bool,
+}
+
+impl Default for Edited {
+    fn default() -> Self {
+        Self {
+            names: HashMap::new(),
+            symbols: Vec::new(),
+            touched_prototype: false,
+            debug_locals_intact: true,
+        }
+    }
+}
+
+/// Applies edits to an analyzed function and analyzes it again.
+fn apply_edits(
+    fd: &mut Funcdata,
+    glb: &mut Architecture,
+    edits: &LocalEdits,
+    types: &BTreeMap<String, TypeId>,
+) -> Result<Edited> {
+    let scope = local_scope(fd)?;
+    let mut edited = Edited::default();
+
+    let mut pieces = PrototypePieces {
+        model: None,
+        name: String::new(),
+        outtype: None,
+        intypes: Vec::new(),
+        innames: Vec::new(),
+        first_var_arg_slot: -1,
+    };
+    fd.get_func_proto_mut().get_pieces(&mut pieces, glb);
+    for n in 0..pieces.innames.len() {
+        let name = pieces.innames[n].clone();
+        if let Some(&ty) = types.get(&name) {
+            pieces.intypes[n] = ty;
+            edited.touched_prototype = true;
+        }
+        if let Some(new) = edits.names.get(&name) {
+            edited.names.insert(new.clone(), name);
+            pieces.innames[n] = new.clone();
+            edited.touched_prototype = true;
+        }
+    }
+
+    let names: std::collections::BTreeSet<&String> =
+        edits.names.keys().chain(edits.types.keys()).collect();
+    for original in names {
+        let mut found = Vec::new();
+        glb.symboltab_ref()?
+            .scope_find_by_name(scope, original, &mut found);
+        let Some(&id) = found.iter().find(|&&id| {
+            glb.symboltab_ref()
+                .is_ok_and(|t| t.symbol(id).get_category() != Symbol::FUNCTION_PARAMETER)
+        }) else {
+            continue;
+        };
+        let was_locked = glb.symboltab_ref()?.symbol(id).is_type_locked();
+        fd.remap_conflict_symbol(id, glb).ok();
+        if let Some(&ty) = types.get(original) {
+            Database::scope_retype_symbol(glb, scope, id, ty)?;
+        }
+        if let Some(new) = edits.names.get(original) {
+            glb.symboltab_mut()?.scope_rename_symbol(scope, id, new)?;
+            edited.names.insert(new.clone(), original.clone());
+        }
+        lock_symbol(glb, scope, id)?;
+        if was_locked {
+            edited.debug_locals_intact = false;
+        }
+        edited.symbols.push(id);
+    }
+    glb.clear_analysis(fd);
+    if edited.touched_prototype {
+        lock_prototype(fd, glb, &pieces)?;
+    }
+    analyze(fd, glb)?;
+    Ok(edited)
+}
+
+type Places = HashMap<u64, Address>;
+
+/// The listing as markup, and the instruction each operation came from.
+fn print(fd: &mut Funcdata, glb: &mut Architecture) -> Result<(String, Places)> {
+    let mut places = Places::new();
+    let mut position = fd.begin_op_alive();
+    while let Some(id) = position {
+        let op = fd.op(id);
+        places.insert(u64::from(op.get_time()), op.get_addr().get_offset());
+        position = op.links(PcodeOp::INSERT_LIST).next;
+    }
+    let (xml, _) = glb.with_printer(Some(fd), |printer, context| {
+        printer.set_markup(true);
+        printer.set_output_stream(Vec::new());
+        printer.set_packed_output(false);
+        let result = printer.doc_function(context);
+        let xml = String::from_utf8_lossy(printer.get_output_stream()).into_owned();
+        printer.set_markup(false);
+        result.map(|()| xml)
+    })?;
+    Ok((xml, places))
+}
+
+struct Reader<'a> {
+    places: Places,
+    around: &'a dyn Surroundings,
+    original: HashMap<String, String>,
+    /// Stack offsets of variables known from debug information.
+    offsets: HashMap<String, i64>,
+    /// Line and name of each local declaration.
+    declared: Vec<(usize, String)>,
+    /// Lines holding the prototype.
+    proto: std::ops::Range<usize>,
+}
+
+impl Reader<'_> {
+    fn read(mut self, address: Address, root: &Node) -> Decompilation {
+        let mut out = Decompilation {
+            address,
+            lines: vec![CodeLine::default()],
+            ..Decompilation::default()
+        };
+        self.visit(root, None, false, &mut out);
+        for line in &mut out.lines {
+            tidy(&mut line.tokens);
+        }
+        let proto: Vec<String> = out.lines[self.proto.clone()]
+            .iter()
+            .map(CodeLine::text)
+            .collect();
+        out.signature = proto
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.drop_unused(&mut out);
+        // Says nothing about the program.
+        out.lines.retain(|line| {
+            !line
+                .tokens
+                .iter()
+                .any(|t| t.text.contains("Globals starting with"))
+        });
+        let is_blank = |line: &CodeLine| line.tokens.iter().all(|t| t.text.trim().is_empty());
+        while out.lines.first().is_some_and(is_blank) {
+            out.lines.remove(0);
+        }
+        while out.lines.last().is_some_and(is_blank) {
+            out.lines.pop();
+        }
+        out
+    }
+
+    /// Variables named by debug information are declared even when their code was optimized away.
+    fn drop_unused(&self, out: &mut Decompilation) {
+        let declarations: HashMap<usize, &String> = self
+            .declared
+            .iter()
+            .map(|(line, name)| (*line, name))
+            .collect();
+        let used: std::collections::HashSet<String> = out
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| !declarations.contains_key(n))
+            .flat_map(|(_, line)| &line.tokens)
+            .filter(|token| matches!(token.kind, TokenKind::Variable | TokenKind::Param))
+            .map(|token| token.text.clone())
+            .collect();
+        let mut n = 0;
+        let mut kept = 0;
+        out.lines.retain(|_| {
+            let keep = declarations.get(&n).is_none_or(|name| used.contains(*name));
+            kept += usize::from(keep && declarations.contains_key(&n));
+            n += 1;
+            keep
+        });
+        out.locals
+            .retain(|local| local.is_param || used.contains(&local.name));
+        if kept == 0
+            && let Some(&(first, _)) = self.declared.first()
+            && out
+                .lines
+                .get(first)
+                .is_some_and(|line| line.text().trim().is_empty())
+        {
+            out.lines.remove(first);
+        }
+    }
+
+    fn visit(
+        &mut self,
+        node: &Node,
+        place: Option<Address>,
+        in_proto: bool,
+        out: &mut Decompilation,
+    ) {
+        let place = node
+            .number("opref")
+            .and_then(|op| self.places.get(&op).copied())
+            .or(place);
+        match node.name.as_str() {
+            "break" => {
+                out.lines.push(CodeLine {
+                    indent: node.number("indent").unwrap_or(0) as usize,
+                    tokens: Vec::new(),
+                });
+                return;
+            }
+            "vardecl" => self.declaration(node, in_proto, out),
+            "funcproto" => {
+                let first = out.lines.len() - 1;
+                for child in &node.children {
+                    self.visit(child, place, true, out);
+                }
+                self.proto = first..out.lines.len();
+                return;
+            }
+            _ => {}
+        }
+        if !node.text.is_empty()
+            && let Some(line) = out.lines.last_mut()
+        {
+            line.tokens.push(self.token(node, place));
+        }
+        for child in &node.children {
+            self.visit(child, place, in_proto, out);
+        }
+    }
+
+    fn token(&self, node: &Node, place: Option<Address>) -> CodeToken {
+        let kind = match node.number("color") {
+            Some(0) => TokenKind::Keyword,
+            Some(1) => TokenKind::Comment,
+            Some(2) => TokenKind::Type,
+            Some(3) => TokenKind::Function,
+            Some(4) => TokenKind::Variable,
+            Some(5) if node.text.contains(['"', '\'']) => TokenKind::Text,
+            Some(5) => TokenKind::Number,
+            Some(6) => TokenKind::Param,
+            Some(7) => TokenKind::Global,
+            Some(9) => TokenKind::Error,
+            _ => match node.name.as_str() {
+                "field" | "bitfield" => TokenKind::Field,
+                "label" => TokenKind::Label,
+                "comment" => TokenKind::Comment,
+                _ => TokenKind::Plain,
+            },
+        };
+        let (text, target) = match kind {
+            // Memory without a symbol prints as `uRam0000000100002000`.
+            TokenKind::Global => match raw_address(&node.text, "Ram") {
+                Some(address) => (format!("data_{address:x}"), Some(address)),
+                None => {
+                    let made_up = || {
+                        let (_, digits) = node
+                            .text
+                            .split_once("str_")
+                            .or(node.text.split_once("data_"))?;
+                        Address::from_str_radix(digits, 16).ok()
+                    };
+                    (
+                        node.text.clone(),
+                        self.around.resolve(&node.text).or_else(made_up),
+                    )
+                }
+            },
+            TokenKind::Function => (node.text.clone(), self.around.resolve(&node.text)),
+            _ => match raw_address(&node.text, "code_r0x") {
+                Some(address) => (format!("label_{address:x}"), Some(address)),
+                None => (node.text.clone(), None),
+            },
+        };
+        // Text passed on without a type prints as the name of its symbol.
+        if kind == TokenKind::Global
+            && node.text.starts_with("str_")
+            && let Some(literal) = target.and_then(|at| self.around.text_at(at))
+        {
+            let mut text: String = literal
+                .chars()
+                .take(160)
+                .flat_map(char::escape_default)
+                .collect();
+            text = text.replace("\\'", "'");
+            let dots = if literal.chars().nth(160).is_some() {
+                "..."
+            } else {
+                ""
+            };
+            return CodeToken {
+                text: format!("\"{text}\"{dots}"),
+                kind: TokenKind::Text,
+                address: place,
+                target,
+            };
+        }
+        CodeToken {
+            text,
+            kind,
+            address: place,
+            target,
+        }
+    }
+
+    fn declaration(&mut self, node: &Node, is_param: bool, out: &mut Decompilation) {
+        let mut parts = Vec::new();
+        node.leaves(&mut parts);
+        let Some(name) = parts
+            .iter()
+            .find(|leaf| leaf.name == "variable" && matches!(leaf.number("color"), Some(4 | 6)))
+            .map(|leaf| leaf.text.clone())
+        else {
+            return;
+        };
+        let ty: String = parts
+            .iter()
+            .filter(|leaf| leaf.name != "variable")
+            .map(|leaf| leaf.text.as_str())
+            .collect();
+        let original = self
+            .original
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| name.clone());
+        if !is_param {
+            self.declared.push((out.lines.len() - 1, name.clone()));
+        }
+        out.locals.push(LocalVar {
+            storage: match self.offsets.get(&original) {
+                Some(&offset) => stack_slot(offset),
+                None if is_param => format!("argument {}", out.locals.len() + 1),
+                None => storage_of(&original),
+            },
+            name,
+            original,
+            ty: ty.trim().to_string(),
+            is_param,
+        });
+    }
+}
+
+/// Spacing as people write it, and `stdout` for the pointer the loader fills in.
+fn tidy(tokens: &mut Vec<CodeToken>) {
+    let mut n = 0;
+    while n < tokens.len() {
+        if tokens[n].text == "," && tokens.get(n + 1).is_some_and(|t| !t.text.starts_with(' ')) {
+            tokens[n].text.push(' ');
+        }
+        let next = tokens.get(n + 1);
+        let names_function = tokens
+            .get(n + 2)
+            .is_some_and(|t| t.kind == TokenKind::Function);
+        if tokens[n].text == "*" && next.is_some_and(|t| t.text == " ") && names_function {
+            tokens.remove(n + 1);
+        }
+        if tokens[n].text == "*"
+            && let Some(next) = tokens.get_mut(n + 1)
+            && next.kind == TokenKind::Global
+            && let Some(name) = next.text.strip_suffix("_ptr")
+        {
+            next.text = match name {
+                "__stdinp" => "stdin",
+                "__stdoutp" => "stdout",
+                "__stderrp" => "stderr",
+                name => name,
+            }
+            .to_string();
+            tokens.remove(n);
+        }
+        n += 1;
+    }
+}
+
+fn raw_address(name: &str, marker: &str) -> Option<Address> {
+    let (kind, digits) = name.split_once(marker)?;
+    if digits.len() < 8 || kind.len() > 4 {
+        return None;
+    }
+    Address::from_str_radix(digits, 16).ok()
+}
+
+fn stack_slot(offset: i64) -> String {
+    let sign = if offset < 0 { '-' } else { '+' };
+    format!("stack[{sign}{:#x}]", offset.unsigned_abs())
+}
+
+/// Automatic names encode where a variable lives.
+fn storage_of(original: &str) -> String {
+    if let Some((_, tail)) = original.split_once("Stack_")
+        && let Ok(offset) = u64::from_str_radix(tail, 16)
+    {
+        return stack_slot(-(offset as i64));
+    }
+    if original.starts_with("in_") || original.starts_with("extraout_") {
+        return original.rsplit('_').next().unwrap_or("").to_string();
+    }
+    "register".into()
+}
+
+/// The decompiler reports some malformed input by panicking.
+fn guard<R>(address: Address, run: impl FnOnce() -> Result<R>) -> CoreResult<R> {
+    let failed = |message: String| CoreError::AnalysisFailed {
+        addr: address,
+        message,
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => result.map_err(|err| failed(err.explain().to_string())),
+        Err(payload) => Err(failed(
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
+                .unwrap_or_else(|| "the decompiler failed".into()),
+        )),
+    }
+}

@@ -26,7 +26,9 @@ impl EditSource {
         match value {
             "Human" => Ok(Self::Human),
             "Agent" => Ok(Self::Agent),
-            other => Err(CoreError::LoadFailed(format!("unknown edit source: {other}"))),
+            other => Err(CoreError::LoadFailed(format!(
+                "unknown edit source: {other}"
+            ))),
         }
     }
 }
@@ -55,7 +57,9 @@ impl EditStatus {
             "Accepted" => Ok(Self::Accepted),
             "Rejected" => Ok(Self::Rejected),
             "Reverted" => Ok(Self::Reverted),
-            other => Err(CoreError::LoadFailed(format!("unknown edit status: {other}"))),
+            other => Err(CoreError::LoadFailed(format!(
+                "unknown edit status: {other}"
+            ))),
         }
     }
 }
@@ -65,7 +69,13 @@ pub enum EditKind {
     Rename,
     Comment,
     FunctionSignature,
+    /// Type of a local variable. The slot is its original name.
     RecoveredType,
+    /// Name of a local variable. The slot is its original name.
+    LocalRename,
+    /// C declarations added to the program. The slot is a title, the address is 0.
+    TypeHeader,
+    Bookmark,
 }
 
 impl EditKind {
@@ -75,6 +85,9 @@ impl EditKind {
             Self::Comment => "Comment",
             Self::FunctionSignature => "FunctionSignature",
             Self::RecoveredType => "RecoveredType",
+            Self::LocalRename => "LocalRename",
+            Self::TypeHeader => "TypeHeader",
+            Self::Bookmark => "Bookmark",
         }
     }
 
@@ -84,6 +97,9 @@ impl EditKind {
             "Comment" => Ok(Self::Comment),
             "FunctionSignature" => Ok(Self::FunctionSignature),
             "RecoveredType" => Ok(Self::RecoveredType),
+            "LocalRename" => Ok(Self::LocalRename),
+            "TypeHeader" => Ok(Self::TypeHeader),
+            "Bookmark" => Ok(Self::Bookmark),
             other => Err(CoreError::LoadFailed(format!("unknown edit kind: {other}"))),
         }
     }
@@ -129,6 +145,14 @@ pub struct ProjectAnnotations {
     pub comments: BTreeMap<Address, String>,
     pub signatures: BTreeMap<Address, String>,
     pub types: BTreeMap<Address, Vec<RecoveredType>>,
+    /// Original local name to new name, per function.
+    #[serde(default)]
+    pub locals: BTreeMap<Address, BTreeMap<String, String>>,
+    /// C declarations by title.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub bookmarks: BTreeMap<Address, String>,
 }
 
 /// SQLite-backed project database with an append-only transactional `EditLog`.
@@ -214,13 +238,8 @@ impl ProjectDb {
     pub fn propose_edit(&mut self, req: NewEdit) -> CoreResult<EditEntry> {
         let now = now_unix_ms();
         let tx = self.conn.transaction()?;
-        let previous = current_annotation_value(
-            &tx,
-            &req.binary_hash,
-            req.address,
-            req.kind,
-            &req.slot,
-        )?;
+        let previous =
+            current_annotation_value(&tx, &req.binary_hash, req.address, req.kind, &req.slot)?;
         tx.execute(
             "
             INSERT INTO edit_log (
@@ -255,13 +274,8 @@ impl ProjectDb {
         let now = now_unix_ms();
         let tx = self.conn.transaction()?;
         clear_redo_eligible(&tx, &req.binary_hash)?;
-        let previous = current_annotation_value(
-            &tx,
-            &req.binary_hash,
-            req.address,
-            req.kind,
-            &req.slot,
-        )?;
+        let previous =
+            current_annotation_value(&tx, &req.binary_hash, req.address, req.kind, &req.slot)?;
         let seq = next_applied_seq(&tx, &req.binary_hash)?;
         tx.execute(
             "
@@ -340,7 +354,13 @@ impl ProjectDb {
             &existing.new_value,
             id,
         )?;
-        append_transition(&tx, id, Some(EditStatus::Proposed), EditStatus::Accepted, now)?;
+        append_transition(
+            &tx,
+            id,
+            Some(EditStatus::Proposed),
+            EditStatus::Accepted,
+            now,
+        )?;
         let entry = fetch_edit_by_id(&tx, id)?;
         tx.commit()?;
         Ok(entry)
@@ -362,7 +382,13 @@ impl ProjectDb {
             "UPDATE edit_log SET status = ?1 WHERE id = ?2",
             params![EditStatus::Rejected.as_str(), id],
         )?;
-        append_transition(&tx, id, Some(EditStatus::Proposed), EditStatus::Rejected, now)?;
+        append_transition(
+            &tx,
+            id,
+            Some(EditStatus::Proposed),
+            EditStatus::Rejected,
+            now,
+        )?;
         let entry = fetch_edit_by_id(&tx, id)?;
         tx.commit()?;
         Ok(entry)
@@ -420,7 +446,13 @@ impl ProjectDb {
             ",
             params![EditStatus::Reverted.as_str(), rev_seq, id],
         )?;
-        append_transition(&tx, id, Some(EditStatus::Accepted), EditStatus::Reverted, now)?;
+        append_transition(
+            &tx,
+            id,
+            Some(EditStatus::Accepted),
+            EditStatus::Reverted,
+            now,
+        )?;
         let updated = fetch_edit_by_id(&tx, id)?;
         tx.commit()?;
         Ok(Some(updated))
@@ -465,7 +497,13 @@ impl ProjectDb {
             ",
             params![EditStatus::Accepted.as_str(), app_seq, id],
         )?;
-        append_transition(&tx, id, Some(EditStatus::Reverted), EditStatus::Accepted, now)?;
+        append_transition(
+            &tx,
+            id,
+            Some(EditStatus::Reverted),
+            EditStatus::Accepted,
+            now,
+        )?;
         let updated = fetch_edit_by_id(&tx, id)?;
         tx.commit()?;
         Ok(Some(updated))
@@ -481,7 +519,10 @@ impl ProjectDb {
             ORDER BY id ASC
             ",
         )?;
-        let rows = stmt.query_map(params![binary_hash, EditStatus::Proposed.as_str()], row_to_edit)?;
+        let rows = stmt.query_map(
+            params![binary_hash, EditStatus::Proposed.as_str()],
+            row_to_edit,
+        )?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -569,14 +610,19 @@ impl ProjectDb {
                     result.signatures.insert(addr, value);
                 }
                 EditKind::RecoveredType => {
-                    result
-                        .types
-                        .entry(addr)
-                        .or_default()
-                        .push(RecoveredType {
-                            slot,
-                            type_str: value,
-                        });
+                    result.types.entry(addr).or_default().push(RecoveredType {
+                        slot,
+                        type_str: value,
+                    });
+                }
+                EditKind::LocalRename => {
+                    result.locals.entry(addr).or_default().insert(slot, value);
+                }
+                EditKind::TypeHeader => {
+                    result.headers.insert(slot, value);
+                }
+                EditKind::Bookmark => {
+                    result.bookmarks.insert(addr, value);
                 }
             }
         }
@@ -620,6 +666,10 @@ fn upsert_annotation(
     value: &str,
     edit_id: i64,
 ) -> CoreResult<()> {
+    // Setting an annotation to nothing removes it, and stays undoable like any other edit.
+    if value.is_empty() {
+        return delete_annotation(conn, binary_hash, address, kind, slot);
+    }
     conn.execute(
         "
         INSERT INTO annotations (binary_hash, address, kind, slot, value, updated_by_edit_id)
@@ -840,7 +890,10 @@ mod tests {
         assert_eq!(rejected.status, EditStatus::Rejected);
 
         let ann = db.annotations(BIN_HASH).unwrap();
-        assert_eq!(ann.renames.get(&0x1000).map(String::as_str), Some("init_ctx"));
+        assert_eq!(
+            ann.renames.get(&0x1000).map(String::as_str),
+            Some("init_ctx")
+        );
         assert!(!ann.comments.contains_key(&0x1000));
         assert!(db.pending_proposals(BIN_HASH).unwrap().is_empty());
 
@@ -908,7 +961,10 @@ mod tests {
         .unwrap();
 
         let ann = db.annotations(BIN_HASH).unwrap();
-        assert_eq!(ann.renames.get(&0x2000).map(String::as_str), Some("sum_values"));
+        assert_eq!(
+            ann.renames.get(&0x2000).map(String::as_str),
+            Some("sum_values")
+        );
         assert_eq!(
             ann.comments.get(&0x2000).map(String::as_str),
             Some("accumulates inputs")
@@ -1030,6 +1086,32 @@ mod tests {
                 (Some(EditStatus::Accepted), EditStatus::Reverted),
                 (Some(EditStatus::Reverted), EditStatus::Accepted),
             ]
+        );
+    }
+
+    #[test]
+    fn clearing_an_annotation_is_undoable() {
+        let mut db = ProjectDb::open_in_memory().unwrap();
+        let mut set = |value: &str| {
+            db.apply_human_edit(NewEdit {
+                binary_hash: "h".into(),
+                address: 0x10,
+                kind: EditKind::LocalRename,
+                slot: "local_8".into(),
+                source: EditSource::Human,
+                new_value: value.into(),
+                rationale: None,
+                confidence: None,
+            })
+            .unwrap();
+        };
+        set("count");
+        set("");
+        assert!(db.annotations("h").unwrap().locals.is_empty());
+        db.undo("h").unwrap();
+        assert_eq!(
+            db.annotations("h").unwrap().locals[&0x10]["local_8"],
+            "count"
         );
     }
 }

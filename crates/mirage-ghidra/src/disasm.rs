@@ -218,7 +218,9 @@ fn is_conditional_branch(mnemonic: &str) -> bool {
 fn parse_hex_target(operands: &str) -> Option<u64> {
     let mut last_hex = None;
     for token in operands.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        if let Some(hex) = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X"))
+        if let Some(hex) = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
             && !hex.is_empty()
             && let Ok(val) = u64::from_str_radix(hex, 16)
         {

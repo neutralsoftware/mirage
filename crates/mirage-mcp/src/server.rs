@@ -186,10 +186,7 @@ impl McpServer {
             .get("filter")
             .and_then(Value::as_str)
             .map(|s| s.to_ascii_lowercase());
-        let offset = args
-            .get("offset")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
+        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
         let limit = args
             .get("limit")
             .and_then(Value::as_u64)
@@ -498,7 +495,10 @@ impl McpServer {
         let confidence = match args.get("confidence") {
             Some(v) if !v.is_null() => {
                 let c = v.as_f64().ok_or_else(|| {
-                    (INVALID_PARAMS, "'confidence' must be a number in 0.0..=1.0".to_string())
+                    (
+                        INVALID_PARAMS,
+                        "'confidence' must be a number in 0.0..=1.0".to_string(),
+                    )
                 })?;
                 if !(0.0..=1.0).contains(&c) {
                     return Err((
@@ -538,16 +538,15 @@ fn required_addr(args: &Value, field: &str) -> Result<u64, (i64, String)> {
 }
 
 fn required_non_empty_str(args: &Value, field: &str) -> Result<String, (i64, String)> {
-    let raw = args
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| (INVALID_PARAMS, format!("missing required string field '{field}'")))?;
+    let raw = args.get(field).and_then(Value::as_str).ok_or_else(|| {
+        (
+            INVALID_PARAMS,
+            format!("missing required string field '{field}'"),
+        )
+    })?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err((
-            INVALID_PARAMS,
-            format!("field '{field}' must not be empty"),
-        ));
+        return Err((INVALID_PARAMS, format!("field '{field}' must not be empty")));
     }
     Ok(trimmed.to_string())
 }

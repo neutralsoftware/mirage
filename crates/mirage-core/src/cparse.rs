@@ -236,16 +236,24 @@ fn is_ignored(word: &str) -> bool {
     ) || (word.starts_with('_') && word.ends_with('_') && word.len() > 3 && {
         // SAL annotations: `_In_`, `_Out_opt_`, `_Inout_updates_`.
         let inner = &word[1..word.len() - 1];
-        ["In", "Out", "Inout", "Ret", "Outptr", "Reserved", "Frees", "Check"]
-            .iter()
-            .any(|p| inner.starts_with(p))
+        [
+            "In", "Out", "Inout", "Ret", "Outptr", "Reserved", "Frees", "Check",
+        ]
+        .iter()
+        .any(|p| inner.starts_with(p))
     })
 }
 
 fn has_arguments(word: &str) -> bool {
     matches!(
         word,
-        "__attribute__" | "__attribute" | "__declspec" | "__asm" | "__asm__" | "_Alignas" | "alignas"
+        "__attribute__"
+            | "__attribute"
+            | "__declspec"
+            | "__asm"
+            | "__asm__"
+            | "_Alignas"
+            | "alignas"
     )
 }
 
@@ -345,7 +353,10 @@ impl<'a> Parser<'a> {
     fn skip_annotations(&mut self) -> bool {
         let mut noreturn = false;
         while let Some(word) = self.peek_ident() {
-            if matches!(word, "_Noreturn" | "noreturn" | "__noreturn" | "DECLSPEC_NORETURN") {
+            if matches!(
+                word,
+                "_Noreturn" | "noreturn" | "__noreturn" | "DECLSPEC_NORETURN"
+            ) {
                 noreturn = true;
                 self.pos += 1;
             } else if has_arguments(word) {
@@ -354,9 +365,9 @@ impl<'a> Parser<'a> {
                 if self.is("(") {
                     self.skip_group();
                 }
-                noreturn |= self.toks[start..self.pos].iter().any(|(t, _)| {
-                    matches!(t, Tok::Ident(w) if w == "noreturn" || w == "__noreturn__")
-                });
+                noreturn |= self.toks[start..self.pos].iter().any(
+                    |(t, _)| matches!(t, Tok::Ident(w) if w == "noreturn" || w == "__noreturn__"),
+                );
             } else if is_ignored(word) {
                 self.pos += 1;
                 // `_In_reads_(n)` carries an argument, a plain qualifier never does.
@@ -705,7 +716,11 @@ impl<'a> Parser<'a> {
         self.lookup(ty, |lib, ty| lib.layout(ty, self.model))
     }
 
-    fn lookup<T>(&self, ty: &CType, query: impl Fn(&TypeLibrary, &CType) -> Option<T>) -> Option<T> {
+    fn lookup<T>(
+        &self,
+        ty: &CType,
+        query: impl Fn(&TypeLibrary, &CType) -> Option<T>,
+    ) -> Option<T> {
         query(&self.out, ty)
             .or_else(|| query(self.known, ty))
             // The type mixes both sets: resolve against their union.
@@ -747,13 +762,17 @@ impl<'a> Parser<'a> {
         let nested = self.is("(")
             && match self.toks.get(self.pos + 1).map(|(t, _)| t) {
                 Some(Tok::Punct("*" | "^" | "&" | "(")) => true,
-                Some(Tok::Ident(word)) => is_ignored(word) && {
-                    let mut at = self.pos + 1;
-                    while matches!(&self.toks.get(at), Some((Tok::Ident(w), _)) if is_ignored(w)) {
-                        at += 1;
-                    }
-                    matches!(self.toks.get(at), Some((Tok::Punct("*"), _)))
-                },
+                Some(Tok::Ident(word)) => {
+                    is_ignored(word)
+                        && {
+                            let mut at = self.pos + 1;
+                            while matches!(&self.toks.get(at), Some((Tok::Ident(w), _)) if is_ignored(w))
+                            {
+                                at += 1;
+                            }
+                            matches!(self.toks.get(at), Some((Tok::Punct("*"), _)))
+                        }
+                }
                 _ => false,
             };
         if nested {
@@ -937,11 +956,22 @@ mod tests {
 
     #[test]
     fn multiword_integers_follow_the_data_model() {
-        let unsigned_long = |model| {
-            parse_type("unsigned long int", model, &TypeLibrary::default()).unwrap()
-        };
-        assert_eq!(unsigned_long(DataModel::LP64), CType::Int { size: 8, signed: false });
-        assert_eq!(unsigned_long(DataModel::LLP64), CType::Int { size: 4, signed: false });
+        let unsigned_long =
+            |model| parse_type("unsigned long int", model, &TypeLibrary::default()).unwrap();
+        assert_eq!(
+            unsigned_long(DataModel::LP64),
+            CType::Int {
+                size: 8,
+                signed: false
+            }
+        );
+        assert_eq!(
+            unsigned_long(DataModel::LLP64),
+            CType::Int {
+                size: 4,
+                signed: false
+            }
+        );
     }
 
     #[test]
@@ -964,16 +994,29 @@ mod tests {
             fields.iter().map(|f| (f.name.as_str(), f.offset)).collect();
         assert_eq!(
             offsets,
-            [("tag", 0), ("next", 8), ("values", 16), ("flags", 28), ("mode", 28), ("u", 32)]
+            [
+                ("tag", 0),
+                ("next", 8),
+                ("values", 16),
+                ("flags", 28),
+                ("mode", 28),
+                ("u", 32)
+            ]
         );
         assert_eq!(*size, 40);
-        assert_eq!(lib.types["node_t"].kind, TypeKind::Typedef(CType::named("node")));
+        assert_eq!(
+            lib.types["node_t"].kind,
+            TypeKind::Typedef(CType::named("node"))
+        );
     }
 
     #[test]
     fn anonymous_typedefs_take_the_typedef_name() {
         let lib = header("typedef struct { int x, y; } point; typedef enum { A, B = 5, C } kind;");
-        assert!(matches!(lib.types["point"].kind, TypeKind::Struct { size: 8, .. }));
+        assert!(matches!(
+            lib.types["point"].kind,
+            TypeKind::Struct { size: 8, .. }
+        ));
         let TypeKind::Enum { variants, .. } = &lib.types["kind"].kind else {
             panic!("kind is an enum");
         };
@@ -997,7 +1040,11 @@ mod tests {
 
     #[test]
     fn errors_name_the_line_and_unknown_types() {
-        let err = parse_header("int ok;\nstruct {", DataModel::LP64, &TypeLibrary::default());
+        let err = parse_header(
+            "int ok;\nstruct {",
+            DataModel::LP64,
+            &TypeLibrary::default(),
+        );
         assert_eq!(err.unwrap_err().line, 2);
         let err = parse_signature("int f(widget *w)", DataModel::LP64, &TypeLibrary::default());
         assert_eq!(err.unwrap_err().message, "unknown type 'widget'");

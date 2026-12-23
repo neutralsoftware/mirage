@@ -1,28 +1,57 @@
-use std::collections::BTreeSet;
-use std::ops::Range;
-use std::path::Path;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use ghidra_decompiler::program::{FunctionSource, Program};
+use mirage_core::cparse::{parse_header, parse_signature, parse_type};
+use mirage_core::libs::{find_prototype, standard_library};
 use mirage_core::{
-    AnalysisEngine, BinaryInfo, CallEdge, CallGraph, CoreError, CoreResult, FunctionInfo,
-    FunctionOrigin, Instruction,
+    Address, AnalysisEngine, BinaryInfo, CType, CallEdge, CallGraph, CoreError, CoreResult,
+    DataModel, DataSymbol, Decompilation, ExportInfo, FuncSig, FunctionInfo, FunctionOrigin,
+    ImportInfo, Instruction, Param, ProjectAnnotations, SourceLocation, StringInfo, TextEncoding,
+    TypeLibrary, Xref, XrefKind, XrefTable,
 };
 
-use crate::disasm;
-use crate::metadata;
+use crate::backend::{Backend, FunctionFacts, LocalEdits, StackLocal, Surroundings};
+use crate::debug::{self, DebugInfo};
+use crate::image::Image;
+use crate::{disasm, golang, prologue, scan, strings};
 
-struct LoadedState {
-    program: Mutex<Program>,
+/// Everything derived from the file. Immutable once loaded.
+struct Loaded {
+    image: Image,
     info: BinaryInfo,
-    code_ranges: Vec<Range<u64>>,
-    export_functions: Vec<(u64, String)>,
-    object_symbols: std::collections::BTreeMap<u64, String>,
+    functions: BTreeMap<Address, FunctionInfo>,
+    signatures: BTreeMap<Address, FuncSig>,
+    imports: Vec<ImportInfo>,
+    /// Import slot to index in `imports`.
+    slots: HashMap<Address, usize>,
+    data: BTreeMap<Address, DataSymbol>,
+    data_types: HashMap<Address, CType>,
+    widths: BTreeMap<Address, u8>,
+    strings: Arc<Vec<StringInfo>>,
+    xrefs: Arc<XrefTable>,
+    call_graph: CallGraph,
+    library: TypeLibrary,
+    debug: DebugInfo,
+}
+
+/// The decompiler and the edits it currently reflects.
+struct Session {
+    backend: Backend,
+    names: BTreeMap<Address, String>,
+    signatures: BTreeMap<Address, FuncSig>,
+    locals: BTreeMap<Address, LocalEdits>,
+    headers: BTreeMap<String, String>,
+    user_types: TypeLibrary,
+    /// Printed name to address. Rebuilt when names change.
+    by_name: HashMap<String, Address>,
 }
 
 /// Pure-Rust `ghidra-decompiler` backend isolated behind `mirage_core::AnalysisEngine`.
+#[derive(Default)]
 pub struct GhidraEngine {
-    state: Option<LoadedState>,
+    state: Option<(Arc<Loaded>, Mutex<Session>)>,
+    path: PathBuf,
 }
 
 // Compile-time guarantee that GhidraEngine can be owned/shared across worker threads.
@@ -31,249 +60,1128 @@ const _: fn() = || {
     assert_send_sync::<GhidraEngine>();
 };
 
+/// Imported functions have no code, so they get addresses nothing else can use.
+const STAND_INS: Address = 0x7f00_0000;
+
 impl GhidraEngine {
     pub fn new() -> Self {
-        Self { state: None }
+        Self::default()
     }
 
-    fn require_state(&self) -> CoreResult<&LoadedState> {
-        self.state.as_ref().ok_or(CoreError::NoBinaryLoaded)
+    fn loaded(&self) -> CoreResult<&Arc<Loaded>> {
+        self.state
+            .as_ref()
+            .map(|(loaded, _)| loaded)
+            .ok_or(CoreError::NoBinaryLoaded)
     }
 
-    fn lock_program(state: &LoadedState) -> std::sync::MutexGuard<'_, Program> {
-        state
-            .program
+    fn session(&self) -> CoreResult<MutexGuard<'_, Session>> {
+        let (_, session) = self.state.as_ref().ok_or(CoreError::NoBinaryLoaded)?;
+        Ok(session
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
-    fn collect_known_fn_starts(
-        state: &LoadedState,
-        program: &Program,
-    ) -> CoreResult<BTreeSet<u64>> {
-        let mut starts = BTreeSet::new();
-        if let Ok(entries) = program.functions() {
-            for entry in entries {
-                starts.insert(entry.address);
-            }
-        }
-        for (addr, _) in &state.export_functions {
-            if state.code_ranges.is_empty()
-                || state.code_ranges.iter().any(|r| r.contains(addr))
-            {
-                starts.insert(*addr);
-            }
-        }
-        if let Some(ep) = state.info.entry_point {
-            starts.insert(ep);
-        }
-        Ok(starts)
+    fn open(&mut self, path: &Path, external: Option<DebugInfo>) -> CoreResult<()> {
+        let mut image = Image::load(path)?;
+        let debug = external
+            .or_else(|| debug::find(path, &image))
+            .unwrap_or_default();
+        let mut loaded = Loaded::analyze(&mut image, debug)?;
+        let session = loaded.session(BTreeMap::new(), TypeLibrary::default(), &image)?;
+        loaded.info.language_id = session.backend.program().language_id().to_string();
+        loaded.image = image;
+        self.path = path.to_path_buf();
+        self.state = Some((Arc::new(loaded), Mutex::new(session)));
+        Ok(())
     }
 }
 
-impl Default for GhidraEngine {
-    fn default() -> Self {
-        Self::new()
+impl Loaded {
+    fn analyze(image: &mut Image, debug: DebugInfo) -> CoreResult<Self> {
+        use crate::image::Seed;
+        let library = standard_library(image.info.format, image.data_model());
+        for (&address, function) in &debug.functions {
+            let seed = image.seeds.entry(address).or_insert(Seed {
+                name: None,
+                symbol: None,
+                size: None,
+                origin: FunctionOrigin::DebugInfo,
+            });
+            if seed.name.as_ref() != Some(&function.name) {
+                seed.symbol = seed.symbol.take().or(seed.name.take());
+                seed.name = Some(function.name.clone());
+            }
+            seed.origin = FunctionOrigin::DebugInfo;
+            if function.size > 0 {
+                seed.size = Some(function.size);
+            }
+        }
+        let go = golang::functions(image);
+        for (n, (address, name)) in go.iter().enumerate() {
+            let (address, name) = (*address, name.clone());
+            let end = go
+                .get(n + 1)
+                .map(|next| next.0)
+                .filter(|&next| next > address);
+            let seed = image.seeds.entry(address).or_insert(Seed {
+                name: None,
+                symbol: None,
+                size: None,
+                origin: FunctionOrigin::SymbolTable,
+            });
+            if seed.name.is_none() {
+                seed.name = Some(name);
+                seed.origin = FunctionOrigin::SymbolTable;
+            }
+            seed.size = seed.size.or(end.map(|end| end - address));
+        }
+
+        let supported = scan::supports(image.info.arch);
+        let mut scanned = if supported {
+            scan::scan(image)
+        } else {
+            scan::Scan::default()
+        };
+        if !supported {
+            slow_scan(image, &mut scanned)?;
+        }
+
+        let mut imports = std::mem::take(&mut image.imports);
+        let mut slots = HashMap::new();
+        for (n, import) in imports.iter_mut().enumerate() {
+            let sig = find_prototype(&library, &import.name);
+            import.signature = sig.map(|sig| sig.declare(&import.name));
+            if let Some(slot) = import.slot {
+                slots.insert(slot, n);
+            }
+        }
+        for (&stub, slot) in &scanned.stubs {
+            if let Some(&n) = slots.get(slot) {
+                imports[n].thunk = imports[n].thunk.or(Some(stub));
+            }
+        }
+
+        let mut functions = BTreeMap::new();
+        let mut signatures = BTreeMap::new();
+        for (&address, seed) in &image.seeds {
+            let name = seed
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("sub_{address:x}"));
+            functions.insert(
+                address,
+                FunctionInfo {
+                    raw_symbol: seed.symbol.clone(),
+                    size_hint: seed.size,
+                    ..FunctionInfo::new(address, name, seed.origin)
+                },
+            );
+        }
+        let stubs = scanned
+            .stubs
+            .iter()
+            .filter_map(|(stub, slot)| Some((*stub, *slots.get(slot)?)));
+        let named_stubs = imports
+            .iter()
+            .enumerate()
+            .filter_map(|(n, i)| Some((i.thunk?, n)));
+        for (stub, n) in stubs.chain(named_stubs).collect::<BTreeMap<_, _>>() {
+            let known = functions.get(&stub);
+            if known.is_some_and(|f| f.origin == FunctionOrigin::DebugInfo) {
+                continue;
+            }
+            functions.insert(
+                stub,
+                FunctionInfo {
+                    library: imports[n].library.clone(),
+                    size_hint: known.and_then(|f| f.size_hint),
+                    ..FunctionInfo::new(stub, imports[n].name.clone(), FunctionOrigin::ImportStub)
+                },
+            );
+        }
+
+        for (&address, function) in &debug.functions {
+            if let Some(sig) = &function.sig {
+                signatures.insert(address, sig.clone());
+            }
+        }
+        name_main(image, &mut functions, &imports, &slots, &scanned.xrefs);
+        for address in name_printf(image, &mut functions, &imports, &slots, &scanned.xrefs) {
+            if let Some(sig) = find_prototype(&library, "printf") {
+                signatures.insert(address, sig.clone());
+            }
+        }
+        // Statically linked programs contain the library itself, under the names it exports.
+        let is_static = imports.is_empty();
+        for (&address, function) in &functions {
+            let is_library = function.origin == FunctionOrigin::ImportStub
+                || (is_static && function.origin == FunctionOrigin::SymbolTable);
+            if signatures.contains_key(&address) {
+                continue;
+            }
+            if is_library && let Some(sig) = find_prototype(&library, &function.name) {
+                signatures.insert(address, sig.clone());
+            } else if function.name == "main" {
+                signatures.insert(address, main_signature());
+            }
+        }
+        for (address, function) in &mut functions {
+            function.signature = signatures
+                .get(address)
+                .map(|sig| sig.declare(&function.name));
+        }
+
+        let word = image.data_model();
+        let mut data = BTreeMap::new();
+        let mut data_types = HashMap::new();
+        for (&address, (name, size)) in &image.data {
+            data.insert(
+                address,
+                DataSymbol {
+                    address,
+                    name: name.clone(),
+                    size: *size,
+                    ty: None,
+                },
+            );
+        }
+        for (&address, global) in &debug.globals {
+            let layout = global
+                .ty
+                .as_ref()
+                .and_then(|ty| debug.types.layout(ty, word));
+            let size = layout.map(|(size, _)| size);
+            let known = data
+                .get(&address)
+                .map_or(0, |known: &DataSymbol| known.size);
+            data.insert(
+                address,
+                DataSymbol {
+                    address,
+                    name: global.name.clone(),
+                    size: size.unwrap_or(known),
+                    ty: global.ty.as_ref().map(|ty| ty.declare("")),
+                },
+            );
+            if let Some(ty) = &global.ty {
+                data_types.insert(address, ty.clone());
+            }
+        }
+        fill_data_sizes(image, &mut data);
+
+        let xrefs = XrefTable::new(std::mem::take(&mut scanned.xrefs));
+        let referenced: BTreeSet<Address> = xrefs.iter().map(|x| x.to).collect();
+        let strings = strings::find(image, &referenced);
+        let call_graph = call_graph(&functions, &xrefs, &imports, &slots);
+        add_hints(&mut functions, &xrefs, &strings, &imports, &slots);
+
+        let mut info = image.info.clone();
+        if !debug.is_empty() {
+            info.debug_info = Some(debug.summary());
+        }
+        info.is_stripped &= debug.is_empty();
+        Ok(Self {
+            image: Image::empty(info.clone()),
+            info,
+            functions,
+            signatures,
+            imports,
+            slots,
+            data,
+            data_types,
+            widths: scanned.widths,
+            strings: Arc::new(strings),
+            xrefs: Arc::new(xrefs),
+            call_graph,
+            library,
+            debug,
+        })
     }
+
+    fn session(
+        &self,
+        headers: BTreeMap<String, String>,
+        user_types: TypeLibrary,
+        image: &Image,
+    ) -> CoreResult<Session> {
+        let name = Path::new(&self.info.path).file_name().map_or_else(
+            || self.info.path.clone(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let full = !scan::supports(self.info.arch);
+        let mut backend = Backend::new(&name, image.bytes.clone(), image.data_model(), full)?;
+        let mut types = self.library.clone();
+        types.extend(self.debug.types.clone());
+        types.extend(user_types.clone());
+        backend.set_types(types);
+        let mut session = Session {
+            backend,
+            names: BTreeMap::new(),
+            signatures: BTreeMap::new(),
+            locals: BTreeMap::new(),
+            headers,
+            user_types,
+            by_name: HashMap::new(),
+        };
+        session.index_names(self);
+        Ok(session)
+    }
+
+    fn known_types(&self, user: &TypeLibrary) -> TypeLibrary {
+        let mut types = self.library.clone();
+        types.extend(self.debug.types.clone());
+        types.extend(user.clone());
+        types
+    }
+
+    /// End of the function at `address`, as far as anyone knows.
+    fn end_of(&self, address: Address) -> Address {
+        let size = self.functions.get(&address).and_then(|f| f.size_hint);
+        let next = self
+            .functions
+            .range(address + 1..)
+            .next()
+            .map(|(&next, _)| next);
+        match (size, next) {
+            (Some(size), _) if size > 0 => address + size,
+            (_, Some(next)) => next,
+            _ => address + 0x1000,
+        }
+    }
+
+    fn function_containing(&self, address: Address) -> Option<Address> {
+        let (&start, _) = self.functions.range(..=address).next_back()?;
+        (address < self.end_of(start)).then_some(start)
+    }
+}
+
+impl Session {
+    fn index_names(&mut self, loaded: &Loaded) {
+        self.by_name.clear();
+        for (&address, symbol) in &loaded.data {
+            self.by_name.insert(symbol.name.clone(), address);
+        }
+        for import in &loaded.imports {
+            if let Some(address) = import.thunk.or(import.slot) {
+                self.by_name.insert(import.name.clone(), address);
+            }
+        }
+        for (&address, function) in &loaded.functions {
+            self.by_name.insert(function.name.clone(), address);
+        }
+        for (&address, name) in &self.names {
+            self.by_name.insert(name.clone(), address);
+        }
+    }
+
+    fn name_of<'a>(&'a self, loaded: &'a Loaded, address: Address) -> Option<&'a str> {
+        self.names
+            .get(&address)
+            .or_else(|| loaded.functions.get(&address).map(|f| &f.name))
+            .map(String::as_str)
+    }
+
+    fn facts(&self, loaded: &Loaded, address: Address, with_locals: bool) -> FunctionFacts {
+        let name = self
+            .name_of(loaded, address)
+            .map_or_else(|| format!("sub_{address:x}"), ToString::to_string);
+        let sig = self
+            .signatures
+            .get(&address)
+            .or_else(|| loaded.signatures.get(&address));
+        let mut locals = Vec::new();
+        if with_locals && let Some(function) = loaded.debug.functions.get(&address) {
+            let frame = prologue::measure(&loaded.image, address);
+            locals.extend(function.locals.iter().filter_map(|local| {
+                let offset = frame.resolve(local.storage)?;
+                Some(StackLocal {
+                    name: local.name.clone(),
+                    ty: local.ty.clone(),
+                    offset,
+                })
+            }));
+        }
+        let library = loaded
+            .functions
+            .get(&address)
+            .and_then(|f| f.library.as_deref());
+        FunctionFacts {
+            name,
+            sig: sig.cloned(),
+            stdcall: is_stdcall(loaded, library),
+            locals,
+        }
+    }
+
+    /// Declares the function at `address` and everything its code mentions.
+    fn prepare(&mut self, loaded: &Loaded, address: Address) -> CoreResult<()> {
+        let facts = self.facts(loaded, address, true);
+        self.backend.declare_function(address, &facts)?;
+        let end = loaded.end_of(address);
+        let mentioned: BTreeMap<Address, XrefKind> = loaded
+            .xrefs
+            .from_range(address, end)
+            .iter()
+            .filter(|x| x.to != address)
+            .map(|x| (x.to, x.kind))
+            .collect();
+        for (&to, &kind) in &mentioned {
+            if !loaded.image.is_code(to) {
+                let constant = !self.names.contains_key(&to) && is_constant(loaded, to);
+                let size = width(loaded, to).max(loaded.image.pointer_size() as u64);
+                let _ = self.backend.set_constant(to, size, constant);
+                if constant {
+                    continue;
+                }
+            }
+            // One unusable symbol should not prevent the function from being shown.
+            let _ = self.declare(loaded, to, kind);
+        }
+        Ok(())
+    }
+
+    fn declare(&mut self, loaded: &Loaded, to: Address, kind: XrefKind) -> CoreResult<()> {
+        if loaded.functions.contains_key(&to) {
+            let known_locals = loaded.debug.functions.contains_key(&to);
+            let facts = self.facts(loaded, to, known_locals);
+            return self.backend.declare_function(to, &facts);
+        }
+        if let Some(&n) = loaded.slots.get(&to) {
+            let import = &loaded.imports[n];
+            let sig = find_prototype(&loaded.library, &import.name);
+            let is_function = sig.is_some()
+                || loaded
+                    .xrefs
+                    .to(to)
+                    .iter()
+                    .any(|x| matches!(x.kind, XrefKind::Call | XrefKind::Jump));
+            let name = self.names.get(&to).unwrap_or(&import.name).clone();
+            if !is_function {
+                let ty = import_type(&import.name).map(|ty| ty.pointer_to());
+                let word = loaded.image.data_model().pointer;
+                return self.backend.declare_data(
+                    to,
+                    &format!("{name}_ptr"),
+                    ty.as_ref(),
+                    word.into(),
+                );
+            }
+            let stand_in = STAND_INS + n as u64 * 16;
+            let facts = FunctionFacts {
+                name: name.clone(),
+                sig: self.signatures.get(&to).or(sig).cloned(),
+                stdcall: is_stdcall(loaded, import.library.as_deref()),
+                locals: Vec::new(),
+            };
+            self.backend.declare_function(stand_in, &facts)?;
+            return self.backend.declare_import(to, stand_in, &name);
+        }
+        if loaded.image.is_code(to) || matches!(kind, XrefKind::Call | XrefKind::Jump) {
+            return Ok(());
+        }
+        if let Some(name) = self.names.get(&to).cloned() {
+            let symbol = loaded.data.get(&to);
+            let size = symbol.map_or_else(|| width(loaded, to), |s| s.size);
+            return self
+                .backend
+                .declare_data(to, &name, loaded.data_types.get(&to), size);
+        }
+        if let Some(symbol) = loaded.data.get(&to) {
+            let ty = loaded
+                .data_types
+                .get(&to)
+                .cloned()
+                .or_else(|| import_type(&symbol.name));
+            return self
+                .backend
+                .declare_data(to, &symbol.name, ty.as_ref(), symbol.size);
+        }
+        if let Some(text) = string_at(loaded, to)
+            && !is_writable(loaded, to)
+        {
+            let (element, units) = match text.encoding {
+                TextEncoding::Utf8 => (CType::Char, text.size),
+                TextEncoding::Utf16 => (CType::WChar { size: 2 }, text.size / 2),
+            };
+            let ty = CType::Array(Box::new(element), units.max(1));
+            return self
+                .backend
+                .declare_data(to, &format!("str_{to:x}"), Some(&ty), text.size);
+        }
+        // Inside a known object, the decompiler prints a field or an index instead.
+        let inside = loaded
+            .data
+            .range(..to)
+            .next_back()
+            .is_some_and(|(&start, symbol)| to < start + symbol.size);
+        if inside {
+            return self.declare_enclosing(loaded, to);
+        }
+        self.backend
+            .declare_data(to, &format!("data_{to:x}"), None, width(loaded, to))
+    }
+
+    fn declare_enclosing(&mut self, loaded: &Loaded, inside: Address) -> CoreResult<()> {
+        match loaded.data.range(..inside).next_back() {
+            Some((&start, _)) => self.declare(loaded, start, XrefKind::Address),
+            None => Ok(()),
+        }
+    }
+}
+
+struct Around<'a> {
+    loaded: &'a Loaded,
+    by_name: &'a HashMap<String, Address>,
+}
+
+impl Surroundings for Around<'_> {
+    fn resolve(&self, name: &str) -> Option<Address> {
+        self.by_name.get(name).copied()
+    }
+
+    fn text_at(&self, address: Address) -> Option<String> {
+        string_at(self.loaded, address).map(|s| s.text.clone())
+    }
+}
+
+fn width(loaded: &Loaded, address: Address) -> u64 {
+    loaded
+        .widths
+        .get(&address)
+        .map_or(1, |&width| u64::from(width))
+}
+
+fn is_writable(loaded: &Loaded, address: Address) -> bool {
+    loaded
+        .info
+        .sections
+        .iter()
+        .any(|s| s.is_writable && (s.address..s.address + s.size).contains(&address))
+}
+
+/// Literals such as `1.5` that compilers keep in read-only data and only ever load.
+fn is_constant(loaded: &Loaded, address: Address) -> bool {
+    let is_literal = match loaded.data.get(&address) {
+        Some(symbol) => ["__real", "__xmm", "__ymm", ".LC"]
+            .iter()
+            .any(|prefix| symbol.name.starts_with(prefix)),
+        None => string_at(loaded, address).is_none(),
+    };
+    is_literal
+        && !is_writable(loaded, address)
+        && loaded.widths.get(&address).is_some_and(|&width| width <= 8)
+        && loaded
+            .image
+            .pointers
+            .binary_search_by_key(&address, |p| p.0)
+            .is_err()
+        && loaded
+            .xrefs
+            .to(address)
+            .iter()
+            .all(|x| x.kind == XrefKind::Read)
+}
+
+fn string_at(loaded: &Loaded, address: Address) -> Option<&StringInfo> {
+    let at = loaded
+        .strings
+        .binary_search_by_key(&address, |s| s.address)
+        .ok()?;
+    Some(&loaded.strings[at])
+}
+
+/// 32-bit Windows system libraries clean up their own arguments. The C runtime does not.
+fn is_stdcall(loaded: &Loaded, library: Option<&str>) -> bool {
+    loaded.info.format == mirage_core::BinaryFormat::Pe32
+        && library.is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            !["msvcr", "ucrt", "vcruntime", "api-ms-win-crt", "msvcp"]
+                .iter()
+                .any(|crt| name.starts_with(crt))
+        })
+}
+
+fn main_signature() -> FuncSig {
+    FuncSig {
+        ret: CType::Int {
+            size: 4,
+            signed: true,
+        },
+        params: vec![
+            Param {
+                name: "argc".into(),
+                ty: CType::Int {
+                    size: 4,
+                    signed: true,
+                },
+            },
+            Param {
+                name: "argv".into(),
+                ty: CType::Char.pointer_to().pointer_to(),
+            },
+        ],
+        variadic: false,
+        noreturn: false,
+    }
+}
+
+/// Well-known variables of the C library.
+fn import_type(name: &str) -> Option<CType> {
+    match name.split('@').next()? {
+        "stdin" | "stdout" | "stderr" | "__stdinp" | "__stdoutp" | "__stderrp" => {
+            Some(CType::named("FILE").pointer_to())
+        }
+        "environ" | "__environ" | "_environ" => Some(CType::Char.pointer_to().pointer_to()),
+        "optarg" => Some(CType::Char.pointer_to()),
+        "optind" | "opterr" | "optopt" => Some(CType::Int {
+            size: 4,
+            signed: true,
+        }),
+        "__stack_chk_guard" => Some(CType::Int {
+            size: 8,
+            signed: true,
+        }),
+        _ => None,
+    }
+}
+
+/// Finds `main` where the startup code passes or calls it.
+fn name_main(
+    image: &Image,
+    functions: &mut BTreeMap<Address, FunctionInfo>,
+    imports: &[ImportInfo],
+    slots: &HashMap<Address, usize>,
+    xrefs: &[Xref],
+) {
+    let Some(entry) = image.info.entry_point else {
+        return;
+    };
+    if functions.values().any(|f| f.name == "main") {
+        return;
+    }
+    let is_unnamed = |f: Option<&FunctionInfo>| f.is_some_and(FunctionInfo::is_auto_named);
+    if image.is_macho() {
+        if is_unnamed(functions.get(&entry)) {
+            functions.get_mut(&entry).expect("checked").name = "main".into();
+        }
+        return;
+    }
+    let end = functions
+        .range(entry + 1..)
+        .next()
+        .map_or(entry + 0x100, |(&next, _)| next);
+    if is_unnamed(functions.get(&entry)) {
+        let name = if image.is_pe() { "start" } else { "_start" };
+        functions.get_mut(&entry).expect("checked").name = name.into();
+    }
+    let found = if image.is_pe() {
+        // The runtime fetches argc and argv right before the call.
+        let import_name = |x: &Xref| {
+            slots
+                .get(&x.to)
+                .map(|&n| imports[n].name.as_str())
+                .or_else(|| functions.get(&x.to).map(|f| f.name.as_str()))
+        };
+        let mut calls: Vec<&Xref> = xrefs.iter().filter(|x| x.kind == XrefKind::Call).collect();
+        calls.sort_by_key(|x| x.from);
+        calls
+            .iter()
+            .position(|x| matches!(import_name(x), Some("__p___argc" | "__p___argv")))
+            .and_then(|at| {
+                let start = calls[at].from;
+                calls[at + 1..]
+                    .iter()
+                    .take_while(|x| x.from < start + 0x60)
+                    .find(|x| is_unnamed(functions.get(&x.to)))
+                    .map(|x| x.to)
+            })
+            .or_else(|| called_with_globals(entry, end, &calls, xrefs, functions))
+    } else {
+        // `main` is the first argument of `__libc_start_main`.
+        let mut taken: Vec<(Address, Address)> = xrefs
+            .iter()
+            .filter(|x| (entry..end).contains(&x.from))
+            .filter_map(|x| match x.kind {
+                XrefKind::Address => Some((x.from, x.to)),
+                XrefKind::Read => {
+                    let at = image.pointers.binary_search_by_key(&x.to, |p| p.0).ok()?;
+                    Some((x.from, image.pointers[at].1))
+                }
+                _ => None,
+            })
+            .filter(|&(_, to)| image.is_code(to))
+            .collect();
+        taken.sort_unstable();
+        if image.info.arch == mirage_core::ArchKind::Aarch64 {
+            // Instructions name their target register in the low bits.
+            taken.retain(|&(from, _)| image.slice(from).first().is_some_and(|byte| byte & 31 == 0));
+        }
+        // Compilers for x86 load the first argument last.
+        taken.last().map(|&(_, to)| to)
+    };
+    if let Some(address) = found {
+        let function = functions.entry(address).or_insert_with(|| {
+            FunctionInfo::new(
+                address,
+                format!("sub_{address:x}"),
+                FunctionOrigin::Discovered,
+            )
+        });
+        if function.is_auto_named() {
+            function.name = "main".into();
+        }
+    }
+}
+
+/// The Universal CRT only exports a generic formatter, so each Windows program has its own copy of
+/// `printf`: a short variadic function that hands `stdout` and its arguments to that formatter.
+fn name_printf(
+    image: &Image,
+    functions: &mut BTreeMap<Address, FunctionInfo>,
+    imports: &[ImportInfo],
+    slots: &HashMap<Address, usize>,
+    xrefs: &[Xref],
+) -> Vec<Address> {
+    if image.info.format != mirage_core::BinaryFormat::Pe64 {
+        return Vec::new();
+    }
+    let mut called: BTreeMap<Address, (bool, bool)> = BTreeMap::new();
+    for x in xrefs
+        .iter()
+        .filter(|x| matches!(x.kind, XrefKind::Call | XrefKind::Jump))
+    {
+        let name = match slots.get(&x.to) {
+            Some(&n) => &imports[n].name,
+            None => match functions.get(&x.to) {
+                Some(f) => &f.name,
+                None => continue,
+            },
+        };
+        let (is_stream, is_format) = (name == "__acrt_iob_func", name == "__stdio_common_vfprintf");
+        if (is_stream || is_format)
+            && let Some((&caller, _)) = functions.range(..=x.from).next_back()
+        {
+            let seen = called.entry(caller).or_default();
+            seen.0 |= is_stream;
+            seen.1 |= is_format;
+        }
+    }
+    const STDOUT: [u8; 5] = [0xb9, 1, 0, 0, 0]; // mov ecx, 1
+    const SPILL: [u8; 4] = [0x48, 0x89, 0x54, 0x24]; // mov [rsp+n], rdx
+    let mut out = Vec::new();
+    for (address, _) in called.into_iter().filter(|(_, seen)| seen.0 && seen.1) {
+        let Some(function) = functions.get_mut(&address) else {
+            continue;
+        };
+        let size = function.size_hint.unwrap_or(0) as usize;
+        let code = image.slice(address);
+        let code = &code[..size.min(code.len())];
+        let has = |bytes: &[u8]| code.windows(bytes.len()).any(|w| w == bytes);
+        if function.is_auto_named() && size <= 0xa0 && has(&STDOUT) && has(&SPILL) {
+            function.name = "printf".into();
+            out.push(address);
+        }
+    }
+    out
+}
+
+/// MinGW startup code keeps `argc`, `argv` and `envp` in globals and loads all three for `main`.
+fn called_with_globals(
+    entry: Address,
+    end: Address,
+    calls: &[&Xref],
+    xrefs: &[Xref],
+    functions: &BTreeMap<Address, FunctionInfo>,
+) -> Option<Address> {
+    let leaves = |x: &&Xref| {
+        matches!(x.kind, XrefKind::Call | XrefKind::Jump) && (entry..end).contains(&x.from)
+    };
+    let mut startup: Vec<Address> = xrefs.iter().filter(leaves).map(|x| x.to).collect();
+    startup.push(entry);
+    let reads: BTreeMap<Address, Address> = xrefs
+        .iter()
+        .filter(|x| x.kind == XrefKind::Read)
+        .map(|x| (x.from, x.to))
+        .collect();
+    for start in startup {
+        let Some(size) = functions.get(&start).and_then(|f| f.size_hint) else {
+            continue;
+        };
+        let mut previous = start;
+        for call in calls
+            .iter()
+            .filter(|x| (start..start + size).contains(&x.from))
+        {
+            let from = previous.max(call.from.saturating_sub(0x24));
+            let loaded: BTreeSet<Address> =
+                reads.range(from..call.from).map(|(_, &to)| to).collect();
+            if loaded.len() >= 3
+                && functions
+                    .get(&call.to)
+                    .is_some_and(FunctionInfo::is_auto_named)
+            {
+                return Some(call.to);
+            }
+            previous = call.from;
+        }
+    }
+    None
+}
+
+/// Symbols without a size extend to the next symbol, within reason.
+fn fill_data_sizes(image: &Image, data: &mut BTreeMap<Address, DataSymbol>) {
+    let starts: Vec<Address> = data.keys().copied().collect();
+    for (n, start) in starts.iter().enumerate() {
+        let symbol = data.get_mut(start).expect("collected above");
+        if symbol.size > 0 {
+            continue;
+        }
+        let end = image
+            .info
+            .sections
+            .iter()
+            .find(|s| *start >= s.address && *start < s.address + s.size)
+            .map_or(*start + 1, |s| s.address + s.size);
+        let end = starts.get(n + 1).copied().unwrap_or(end).min(end);
+        symbol.size = (end - start).max(1);
+    }
+}
+
+fn call_graph(
+    functions: &BTreeMap<Address, FunctionInfo>,
+    xrefs: &XrefTable,
+    imports: &[ImportInfo],
+    slots: &HashMap<Address, usize>,
+) -> CallGraph {
+    let mut edges = Vec::new();
+    for x in xrefs.iter() {
+        if !matches!(x.kind, XrefKind::Call | XrefKind::Jump) {
+            continue;
+        }
+        let Some((&caller, _)) = functions.range(..=x.from).next_back() else {
+            continue;
+        };
+        let callee = match slots.get(&x.to) {
+            Some(&n) => imports[n].thunk.or(imports[n].slot).unwrap_or(x.to),
+            None if functions.contains_key(&x.to) => x.to,
+            None => continue,
+        };
+        // A jump back to the start is a loop, a stub reaching its own slot is no call.
+        if x.kind == XrefKind::Jump && callee == caller {
+            continue;
+        }
+        edges.push(CallEdge {
+            caller,
+            callee,
+            call_site: x.from,
+        });
+    }
+    CallGraph::new(edges)
+}
+
+/// Gives unnamed functions a line that helps to recognise them.
+fn add_hints(
+    functions: &mut BTreeMap<Address, FunctionInfo>,
+    xrefs: &XrefTable,
+    strings: &[StringInfo],
+    imports: &[ImportInfo],
+    slots: &HashMap<Address, usize>,
+) {
+    let names: HashMap<Address, String> = functions
+        .iter()
+        .filter(|(_, f)| !f.is_auto_named())
+        .map(|(&address, f)| (address, f.name.clone()))
+        .collect();
+    for (&address, function) in functions.iter_mut() {
+        if !function.is_auto_named() {
+            continue;
+        }
+        let end = address + function.size_hint.unwrap_or(1).max(1);
+        let mut called = Vec::new();
+        let mut text = None;
+        for x in xrefs.from_range(address, end) {
+            if let Ok(at) = strings.binary_search_by_key(&x.to, |s| s.address) {
+                text = text.filter(|text: &String| text.len() > 2).or(Some(
+                    strings[at].text.trim().replace(['\n', '\t', '\r'], " "),
+                ));
+            } else if matches!(x.kind, XrefKind::Call | XrefKind::Jump) {
+                let name = slots
+                    .get(&x.to)
+                    .map(|&n| &imports[n].name)
+                    .or_else(|| names.get(&x.to));
+                if let Some(name) = name
+                    && !called.contains(name)
+                {
+                    called.push(name.clone());
+                }
+            }
+        }
+        function.hint = match text.filter(|text| !text.is_empty()) {
+            Some(text) => Some(format!("\"{}\"", text.chars().take(48).collect::<String>())),
+            None if !called.is_empty() => {
+                called.truncate(3);
+                Some(format!("calls {}", called.join(", ")))
+            }
+            None => None,
+        };
+    }
+}
+
+/// Architectures without a fast decoder go through the decompiler's own analysis.
+fn slow_scan(image: &mut Image, out: &mut scan::Scan) -> CoreResult<()> {
+    let mut backend = Backend::new("program", image.bytes.clone(), image.data_model(), true)?;
+    let program = backend.program_mut();
+    let _ = program.discover_functions();
+    for entry in program.functions().unwrap_or_default() {
+        if image.is_code(entry.address) {
+            let is_generic = entry.name.starts_with("func_") || entry.name.starts_with("FUN_");
+            image
+                .seeds
+                .entry(entry.address)
+                .or_insert(crate::image::Seed {
+                    name: (!is_generic).then_some(entry.name),
+                    symbol: None,
+                    size: None,
+                    origin: FunctionOrigin::Discovered,
+                });
+        }
+    }
+    for edge in program.call_graph().unwrap_or_default() {
+        out.xrefs.push(Xref {
+            to: edge.callee,
+            from: edge.call_site,
+            kind: XrefKind::Call,
+        });
+    }
+    for &(from, to) in &image.pointers {
+        out.xrefs.push(Xref {
+            to,
+            from,
+            kind: XrefKind::Address,
+        });
+    }
+    Ok(())
 }
 
 impl AnalysisEngine for GhidraEngine {
     fn load_binary(&mut self, path: &Path) -> CoreResult<()> {
-        let parsed = metadata::parse_binary(path)?;
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
-
-        let mut program =
-            Program::from_image(&file_name, parsed.image_bytes, None).map_err(|err| {
-                CoreError::LoadFailed(format!(
-                    "ghidra-decompiler failed to load '{}': {}",
-                    path.display(),
-                    err.explain()
-                ))
-            })?;
-
-        let initial_functions = program.functions().unwrap_or_default();
-        let has_real_symbols = initial_functions.iter().any(|f| {
-            matches!(
-                f.source,
-                FunctionSource::SymbolTable | FunctionSource::DynamicSymbol
-            )
-        });
-        if initial_functions.is_empty() || !has_real_symbols {
-            if let Err(err) = program.discover_functions() {
-                // Keep going so entry-point fallback can still serve disassembly.
-                let _ = err;
-            }
-        }
-
-        // Best-effort enrichment of unnamed/discovered functions using object symbols & exports.
-        if let Ok(entries) = program.functions() {
-            for entry in entries {
-                let is_generic = matches!(
-                    entry.source,
-                    FunctionSource::Discovered | FunctionSource::Requested
-                ) || entry.name.starts_with("FUN_")
-                    || entry.name == "entry";
-                if !is_generic {
-                    continue;
-                }
-                if let Some(name) = parsed.object_symbols.get(&entry.address)
-                    && name != &entry.name
-                {
-                    let _ = program.set_function_name(entry.address, name);
-                }
-            }
-        }
-
-        let mut info = parsed.info;
-        info.language_id = program.language_id().to_string();
-
-        self.state = Some(LoadedState {
-            program: Mutex::new(program),
-            info,
-            code_ranges: parsed.code_ranges,
-            export_functions: parsed.export_functions,
-            object_symbols: parsed.object_symbols,
-        });
-        Ok(())
+        self.open(path, None)
     }
 
     fn binary_info(&self) -> Option<&BinaryInfo> {
-        self.state.as_ref().map(|s| &s.info)
+        self.state.as_ref().map(|(loaded, _)| &loaded.info)
     }
 
     fn functions(&self) -> CoreResult<Vec<FunctionInfo>> {
-        let state = self.require_state()?;
-        let program = Self::lock_program(state);
-        let entries = program.functions().map_err(|err| CoreError::AnalysisFailed {
-            addr: 0,
-            message: format!("failed to list functions: {}", err.explain()),
-        })?;
-
-        let mut out: Vec<FunctionInfo> = entries
-            .into_iter()
-            .map(|entry| {
-                let origin = map_origin(entry.source);
-                let mut name = entry.name;
-                if name.starts_with("FUN_")
-                    && let Some(sym_name) = state.object_symbols.get(&entry.address)
-                {
-                    name = sym_name.clone();
+        let loaded = self.loaded()?;
+        let session = self.session()?;
+        Ok(loaded
+            .functions
+            .values()
+            .map(|function| {
+                let mut function = function.clone();
+                if let Some(name) = session.names.get(&function.address) {
+                    function.name.clone_from(name);
+                    function.hint = None;
                 }
-                FunctionInfo {
-                    address: entry.address,
-                    name,
-                    raw_symbol: entry.symbol,
-                    size_hint: None,
-                    origin,
-                }
+                let sig = session
+                    .signatures
+                    .get(&function.address)
+                    .or_else(|| loaded.signatures.get(&function.address));
+                function.signature = sig.map(|sig| sig.declare(&function.name));
+                function
             })
-            .collect();
-
-        if out.is_empty() {
-            if let Some(ep) = state.info.entry_point {
-                let name = state
-                    .object_symbols
-                    .get(&ep)
-                    .cloned()
-                    .unwrap_or_else(|| format!("entry_{ep:x}"));
-                out.push(FunctionInfo {
-                    address: ep,
-                    name,
-                    raw_symbol: None,
-                    size_hint: None,
-                    origin: FunctionOrigin::EntryFallback,
-                });
-            }
-            for (addr, name) in &state.export_functions {
-                if !out.iter().any(|f| f.address == *addr)
-                    && (state.code_ranges.is_empty()
-                        || state.code_ranges.iter().any(|r| r.contains(addr)))
-                {
-                    out.push(FunctionInfo {
-                        address: *addr,
-                        name: name.clone(),
-                        raw_symbol: Some(name.clone()),
-                        size_hint: None,
-                        origin: FunctionOrigin::ExportTable,
-                    });
-                }
-            }
-            out.sort_by_key(|f| f.address);
-        }
-
-        Ok(out)
+            .collect())
     }
 
     fn disassemble(&self, addr: u64, count: usize) -> CoreResult<Vec<Instruction>> {
-        let state = self.require_state()?;
-        let program = Self::lock_program(state);
-        let known_fn_starts = Self::collect_known_fn_starts(state, &program)?;
-        disasm::disassemble_bounded(
-            &program,
+        let loaded = self.loaded()?;
+        let starts: BTreeSet<Address> = loaded.functions.keys().copied().collect();
+        let session = self.session()?;
+        let mut out = disasm::disassemble_bounded(
+            session.backend.program(),
             addr,
             count,
-            &known_fn_starts,
-            &state.code_ranges,
-        )
+            &starts,
+            &loaded.image.code,
+        )?;
+        // Debug information and unwind tables know the end better than control flow does.
+        if let Some(size) = loaded.functions.get(&addr).and_then(|f| f.size_hint)
+            && loaded
+                .debug
+                .functions
+                .get(&addr)
+                .is_some_and(|f| f.size > 0)
+        {
+            out.retain(|i| i.address < addr + size);
+        }
+        Ok(out)
     }
 
     fn disassemble_unbounded(&self, addr: u64, count: usize) -> CoreResult<Vec<Instruction>> {
-        let state = self.require_state()?;
-        let program = Self::lock_program(state);
-        disasm::disassemble_unbounded(&program, addr, count, &state.code_ranges)
+        let loaded = self.loaded()?;
+        let session = self.session()?;
+        disasm::disassemble_unbounded(session.backend.program(), addr, count, &loaded.image.code)
     }
 
     fn decompile(&self, addr: u64) -> CoreResult<String> {
-        let state = self.require_state()?;
-        let mut program = Self::lock_program(state);
-        program
-            .decompile(addr)
-            .map_err(|err| CoreError::AnalysisFailed {
-                addr,
-                message: err.explain().to_string(),
-            })
+        Ok(self.decompile_function(addr)?.text())
+    }
+
+    fn decompile_function(&self, addr: u64) -> CoreResult<Decompilation> {
+        let loaded = self.loaded()?.clone();
+        let mut session = self.session()?;
+        session.prepare(&loaded, addr)?;
+        let edits = session.locals.get(&addr).cloned().unwrap_or_default();
+        let Session {
+            backend, by_name, ..
+        } = &mut *session;
+        backend.decompile(
+            addr,
+            &edits,
+            &Around {
+                loaded: &loaded,
+                by_name,
+            },
+        )
     }
 
     fn call_graph(&self) -> CoreResult<CallGraph> {
-        let state = self.require_state()?;
-        let mut program = Self::lock_program(state);
-        let edges = program
-            .call_graph()
-            .map_err(|err| CoreError::AnalysisFailed {
-                addr: 0,
-                message: format!("call graph failed: {}", err.explain()),
-            })?
-            .into_iter()
-            .map(|edge| CallEdge {
-                caller: edge.caller,
-                callee: edge.callee,
-                call_site: edge.call_site,
-            })
+        Ok(self.loaded()?.call_graph.clone())
+    }
+
+    fn apply_annotations(&self, annotations: &ProjectAnnotations) -> CoreResult<Vec<String>> {
+        let loaded = self.loaded()?.clone();
+        let mut session = self.session()?;
+        let mut problems = Vec::new();
+        let model = loaded.image.data_model();
+
+        if session.headers != annotations.headers {
+            let mut user = TypeLibrary::default();
+            for (title, text) in &annotations.headers {
+                match parse_header(text, model, &loaded.known_types(&user)) {
+                    Ok(parsed) => user.extend(parsed),
+                    Err(err) => problems.push(format!("{title}: {err}")),
+                }
+            }
+            // The decompiler cannot redefine a type, so it starts over with the new ones.
+            *session = loaded.session(annotations.headers.clone(), user, &loaded.image)?;
+        }
+
+        let known = loaded.known_types(&session.user_types);
+        session.names = annotations.renames.clone();
+        session.signatures.clear();
+        for (&address, text) in &annotations.signatures {
+            match parse_signature(text, model, &known) {
+                Ok((_, sig)) => {
+                    session.signatures.insert(address, sig);
+                }
+                Err(err) => problems.push(format!("signature at {address:#x}: {err}")),
+            }
+        }
+        // Prototypes in user headers apply to functions of the same name.
+        let named: Vec<(Address, String)> = loaded
+            .functions
+            .keys()
+            .filter_map(|&a| Some((a, session.name_of(&loaded, a)?.to_string())))
             .collect();
-        Ok(CallGraph::new(edges))
+        for (address, name) in named {
+            if let Some(sig) = session.user_types.functions.get(&name).cloned() {
+                session.signatures.entry(address).or_insert(sig);
+            }
+        }
+        let mut locals: BTreeMap<Address, LocalEdits> = BTreeMap::new();
+        for (&address, names) in &annotations.locals {
+            locals.entry(address).or_default().names.clone_from(names);
+        }
+        for (&address, types) in &annotations.types {
+            for ty in types {
+                match parse_type(&ty.type_str, model, &known) {
+                    Ok(parsed) => {
+                        locals
+                            .entry(address)
+                            .or_default()
+                            .types
+                            .insert(ty.slot.clone(), parsed);
+                    }
+                    Err(err) => {
+                        problems.push(format!("type of {} at {address:#x}: {err}", ty.slot))
+                    }
+                }
+            }
+        }
+        session.locals = locals;
+        session.index_names(&loaded);
+        Ok(problems)
     }
 
-    fn rename_symbol(&self, addr: u64, new_name: &str) -> CoreResult<()> {
-        let state = self.require_state()?;
-        let mut program = Self::lock_program(state);
-        program
-            .set_function_name(addr, new_name)
-            .map_err(|err| CoreError::AnalysisFailed {
-                addr,
-                message: format!("failed to rename symbol: {}", err.explain()),
-            })
+    fn xrefs(&self) -> CoreResult<Arc<XrefTable>> {
+        Ok(self.loaded()?.xrefs.clone())
     }
-}
 
-fn map_origin(source: FunctionSource) -> FunctionOrigin {
-    match source {
-        FunctionSource::SymbolTable => FunctionOrigin::SymbolTable,
-        FunctionSource::DynamicSymbol => FunctionOrigin::DynamicSymbol,
-        FunctionSource::ImportStub => FunctionOrigin::ImportStub,
-        FunctionSource::Discovered => FunctionOrigin::Discovered,
-        FunctionSource::Requested => FunctionOrigin::Requested,
+    fn strings(&self) -> CoreResult<Arc<Vec<StringInfo>>> {
+        Ok(self.loaded()?.strings.clone())
+    }
+
+    fn imports(&self) -> CoreResult<Vec<ImportInfo>> {
+        Ok(self.loaded()?.imports.clone())
+    }
+
+    fn exports(&self) -> CoreResult<Vec<ExportInfo>> {
+        Ok(self.loaded()?.image.exports.clone())
+    }
+
+    fn data_symbols(&self) -> CoreResult<Vec<DataSymbol>> {
+        let loaded = self.loaded()?;
+        let session = self.session()?;
+        let mut data = loaded.data.clone();
+        for (&address, name) in &session.names {
+            if let Some(symbol) = data.get_mut(&address) {
+                symbol.name.clone_from(name);
+            } else if !loaded.functions.contains_key(&address) && !loaded.image.is_code(address) {
+                let size = width(loaded, address);
+                data.insert(
+                    address,
+                    DataSymbol {
+                        address,
+                        name: name.clone(),
+                        size,
+                        ty: None,
+                    },
+                );
+            }
+        }
+        Ok(data.into_values().collect())
+    }
+
+    fn types(&self) -> CoreResult<TypeLibrary> {
+        let mut types = self.loaded()?.debug.types.clone();
+        types.extend(self.session()?.user_types.clone());
+        Ok(types)
+    }
+
+    fn data_model(&self) -> DataModel {
+        self.loaded()
+            .map_or(DataModel::LP64, |loaded| loaded.image.data_model())
+    }
+
+    fn read_bytes(&self, addr: u64, len: usize) -> CoreResult<Vec<u8>> {
+        let bytes = self.loaded()?.image.slice(addr);
+        Ok(bytes[..len.min(bytes.len())].to_vec())
+    }
+
+    fn source_location(&self, addr: u64) -> Option<SourceLocation> {
+        let loaded = self.loaded().ok()?;
+        loaded.function_containing(addr)?;
+        loaded.debug.location(addr)
+    }
+
+    fn load_debug_info(&mut self, path: &Path) -> CoreResult<String> {
+        let info = debug::load(path, &self.loaded()?.image)?;
+        let summary = info.summary();
+        let binary = self.path.clone();
+        self.open(&binary, Some(info))?;
+        Ok(summary)
     }
 }
