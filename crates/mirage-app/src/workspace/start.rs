@@ -46,7 +46,9 @@ impl Workspace {
                     .map(|r| r.path.clone());
                 match chosen {
                     // A path can be typed or pasted too.
-                    _ if typed.is_file() => self.open_program(typed, cx),
+                    _ if typed.is_file() || crate::locate::program(&typed).is_file() => {
+                        self.open_program(typed, cx)
+                    }
                     Some(path) => self.open_program(path, cx),
                     None => self.run(Command::Open, cx),
                 }

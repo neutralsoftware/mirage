@@ -3,9 +3,10 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::error::{CoreError, CoreResult};
+use crate::program::LoadOptions;
 use crate::types::Address;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -221,6 +222,13 @@ impl ProjectDb {
                 FOREIGN KEY (edit_id) REFERENCES edit_log(id)
             );
 
+            CREATE TABLE IF NOT EXISTS settings (
+                binary_hash TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                PRIMARY KEY (binary_hash, key)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_edit_log_binary_status
                 ON edit_log(binary_hash, status);
             CREATE INDEX IF NOT EXISTS idx_edit_log_binary_applied_seq
@@ -235,6 +243,46 @@ impl ProjectDb {
     }
 
     /// Stage a `Proposed` edit (typically from an MCP agent) without mutating `annotations`.
+    /// Something remembered about a program that is not an edit, such as its breakpoints.
+    pub fn setting<T: DeserializeOwned>(
+        &self,
+        binary_hash: &str,
+        key: &str,
+    ) -> CoreResult<Option<T>> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE binary_hash = ?1 AND key = ?2",
+                params![binary_hash, key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.map(|text| serde_json::from_str(&text)).transpose()?)
+    }
+
+    pub fn set_setting<T: Serialize>(
+        &self,
+        binary_hash: &str,
+        key: &str,
+        value: &T,
+    ) -> CoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO settings (binary_hash, key, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT (binary_hash, key) DO UPDATE SET value = excluded.value",
+            params![binary_hash, key, serde_json::to_string(value)?],
+        )?;
+        Ok(())
+    }
+
+    /// How the program was read last time.
+    pub fn load_options(&self, binary_hash: &str) -> CoreResult<LoadOptions> {
+        Ok(self.setting(binary_hash, "load")?.unwrap_or_default())
+    }
+
+    pub fn set_load_options(&self, binary_hash: &str, options: &LoadOptions) -> CoreResult<()> {
+        self.set_setting(binary_hash, "load", options)
+    }
+
     pub fn propose_edit(&mut self, req: NewEdit) -> CoreResult<EditEntry> {
         let now = now_unix_ms();
         let tx = self.conn.transaction()?;
@@ -1087,6 +1135,21 @@ mod tests {
                 (Some(EditStatus::Reverted), EditStatus::Accepted),
             ]
         );
+    }
+
+    #[test]
+    fn settings_belong_to_one_program() {
+        let db = ProjectDb::open_in_memory().unwrap();
+        let options = LoadOptions {
+            processor: Some("z80:LE:16:default:default".into()),
+            base: 0x8000,
+            slice: None,
+        };
+        assert_eq!(db.load_options("a").unwrap(), LoadOptions::default());
+        db.set_load_options("a", &LoadOptions::default()).unwrap();
+        db.set_load_options("a", &options).unwrap();
+        assert_eq!(db.load_options("a").unwrap(), options);
+        assert_eq!(db.load_options("b").unwrap(), LoadOptions::default());
     }
 
     #[test]

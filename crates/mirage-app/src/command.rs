@@ -10,7 +10,10 @@ use crate::workspace::View;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Open,
+    ReadAs,
     LoadSymbols,
+    SaveSignatures,
+    OpenLibrary,
     ImportHeader,
     ExportC,
     ExportListing,
@@ -78,7 +81,14 @@ use Command::*;
 pub const ENTRIES: &[Entry] = &[
     entry(Open, "Open a program…", "cmd-o", "File"),
     entry(Projects, "Back to projects", "cmd-shift-w", "File"),
+    entry(ReadAs, "Read as another processor…", "", "File"),
     entry(LoadSymbols, "Load debug symbols…", "", "File"),
+    entry(
+        SaveSignatures,
+        "Recognize these functions in other programs",
+        "",
+        "File",
+    ),
     entry(ImportHeader, "Import a C header…", "cmd-i", "File"),
     entry(ExportC, "Export all C code…", "cmd-e", "File"),
     entry(
@@ -93,6 +103,12 @@ pub const ENTRIES: &[Entry] = &[
     entry(Back, "Back", "escape cmd-[ alt-left", "Navigate"),
     entry(Forward, "Forward", "cmd-] alt-right", "Navigate"),
     entry(References, "Show cross references", "x", "Navigate"),
+    entry(
+        OpenLibrary,
+        "Open the library it comes from",
+        "cmd-enter",
+        "Navigate",
+    ),
     entry(Filter, "Filter this list", "/ cmd-f", "Navigate"),
     entry(Rename, "Rename", "n f2", "Edit"),
     entry(Retype, "Set type or signature", "y", "Edit"),

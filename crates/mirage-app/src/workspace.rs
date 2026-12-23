@@ -9,6 +9,7 @@ mod hex;
 mod inspector;
 mod overview;
 mod palette;
+mod processor;
 #[cfg(debug_assertions)]
 mod script;
 mod sidebar;
@@ -29,7 +30,7 @@ use gpui::{
     ClipboardItem, Context, Empty, ExternalPaths, FocusHandle, KeyDownEvent, PathPromptOptions,
     Pixels, Point, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*,
 };
-use mirage_core::{Address, EditKind, LocalVar, TextGraph, TokenKind};
+use mirage_core::{Address, EditKind, LoadOptions, LocalVar, TextGraph, TokenKind};
 
 use crate::assistant::Settings;
 use crate::command::{self, Command};
@@ -38,7 +39,7 @@ use crate::listing::{self, Row};
 use crate::project::Project;
 use crate::recents::{Recent, Recents, now};
 use crate::theme;
-use crate::worker::{Change, Function, Program, WorkerHandle};
+use crate::worker::{Change, Function, LoadError, Program, WorkerHandle};
 
 use dialog::{Dialog, Prompt};
 use hex::Hex;
@@ -167,6 +168,8 @@ pub struct Workspace {
     /// Counts opened programs, so that late answers about an old one are dropped.
     session: u64,
     opening: Option<Opening>,
+    /// Function to show once the program that was asked for is open.
+    wanted: Option<String>,
 
     view: View,
     pane: Pane,
@@ -233,6 +236,7 @@ impl Workspace {
             project: None,
             session: 0,
             opening: None,
+            wanted: None,
             view: View::Code,
             pane: Pane::Functions,
             layout: Layout::Both,
@@ -398,7 +402,8 @@ impl Workspace {
     ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
+            // Frameworks are folders.
+            directories: cfg!(target_os = "macos"),
             multiple: false,
             prompt: Some(prompt.into()),
         });
@@ -413,9 +418,15 @@ impl Workspace {
     }
 
     pub fn open_program(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_with(path, None, cx);
+    }
+
+    /// Opens a program, or reads it another way with `options`.
+    fn open_with(&mut self, path: PathBuf, options: Option<LoadOptions>, cx: &mut Context<Self>) {
         if self.opening.is_some() {
             return;
         }
+        let path = crate::locate::program(&path);
         self.session += 1;
         self.dialog = None;
         self.palette = None;
@@ -426,25 +437,89 @@ impl Workspace {
         });
         let db = self.initial_db.take();
         cx.notify();
+        let (file, database) = (path.clone(), db.clone());
         self.background(
             cx,
-            move |worker| worker.load(path, db),
-            |this, result, cx| {
+            move |worker| worker.load(file, database, options),
+            move |this, result, cx| {
                 this.opening = None;
-                match result {
-                    Ok(program) => this.show_program(program, cx),
-                    Err(err) => {
-                        // The engine has let go of the previous program by now.
-                        this.close_program();
-                        this.fail(err);
+                let problem = match result {
+                    Ok(program) => return this.show_program(program, cx),
+                    Err(problem) => problem,
+                };
+                // The engine has let go of the previous program by now.
+                this.close_program();
+                match problem {
+                    LoadError::Unknown { has_addresses } => {
+                        this.initial_db = db;
+                        this.choose_processor(path, has_addresses, cx);
+                    }
+                    LoadError::Failed(text) => {
+                        this.wanted = None;
+                        this.fail(text);
                     }
                 }
             },
         );
     }
 
+    /// Opens the library that the selected imported function lives in, at that function.
+    fn open_library(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = &self.project else { return };
+        let subject = self.subject();
+        let import = project
+            .program
+            .imports
+            .iter()
+            .find(|i| i.thunk == Some(subject) || i.slot == Some(subject));
+        let Some(import) = import else {
+            return self.say("Select an imported function first");
+        };
+        let name = import.name.clone();
+        let Some(library) = import.library.clone() else {
+            return self.say(format!("This program does not say where {name} comes from"));
+        };
+        self.open_library_file(&library, Some(name), cx);
+    }
+
+    fn open_library_file(
+        &mut self,
+        library: &str,
+        function: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let Some(project) = &self.project else { return };
+        match crate::locate::library(&project.program.info, library) {
+            Some(path) => {
+                self.wanted = function;
+                self.open_program(path, cx);
+            }
+            None if library.starts_with("/usr/lib/") || library.starts_with("/System/") => {
+                self.say(format!(
+                    "macOS keeps {library} in its shared cache, not in a file"
+                ));
+            }
+            None => self.say(format!("{library} is not on this computer")),
+        }
+    }
+
+    fn save_signatures(&mut self, cx: &mut Context<Self>) {
+        self.background(
+            cx,
+            |worker| worker.save_signatures(),
+            |this, result, _| match result {
+                Ok(count) => this.say(format!(
+                    "Programs opened from now on show the names of these {count} functions"
+                )),
+                Err(err) => this.fail(err),
+            },
+        );
+    }
+
     fn close_program(&mut self) {
         self.session += 1;
+        self.dialog = None;
         self.project = None;
         self.open = None;
         self.pending = None;
@@ -466,7 +541,8 @@ impl Workspace {
             path,
         });
         let project = Project::new(program);
-        let start = project.start();
+        let wanted = self.wanted.take().and_then(|name| project.find(&name));
+        let start = wanted.or_else(|| project.start());
         self.address = start
             .or(project.program.info.sections.first().map(|s| s.address))
             .unwrap_or(0);
@@ -493,6 +569,16 @@ impl Workspace {
         if let Some(address) = start {
             self.sidebar.reveal(address, self.project.as_ref());
             self.load_function(address, cx);
+        }
+        if let Some(project) = &self.project {
+            let functions = &project.program.functions;
+            let known = functions
+                .iter()
+                .filter(|f| f.origin == mirage_core::FunctionOrigin::Library)
+                .count();
+            if known > 0 {
+                self.say(format!("Recognized {known} library functions"));
+            }
         }
     }
 
@@ -998,6 +1084,14 @@ impl Workspace {
                 self.choose_file("Open", cx, |this, path, cx| this.open_program(path, cx))
             }
             Command::Projects => self.close_program(),
+            Command::ReadAs => {
+                if let Some(project) = &self.project {
+                    let path = PathBuf::from(&project.program.info.path);
+                    self.choose_processor(path, false, cx);
+                }
+            }
+            Command::OpenLibrary => self.open_library(cx),
+            Command::SaveSignatures => self.save_signatures(cx),
             Command::LoadSymbols => {
                 self.choose_file("Load", cx, |this, path, cx| this.load_symbols(path, cx))
             }

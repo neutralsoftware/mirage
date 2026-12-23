@@ -39,6 +39,11 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// What known libraries look like, one file for each.
+pub fn signatures() -> PathBuf {
+    data_dir().join("Signatures")
+}
+
 /// A path as people type or paste it: `~/a.out`, or in quotes.
 pub fn expand(text: &str) -> PathBuf {
     let text = text.trim().trim_matches(['"', '\'']);

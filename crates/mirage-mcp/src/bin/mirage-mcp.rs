@@ -1,52 +1,107 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
-use mirage_core::{AnalysisEngine, ProjectDb};
+use mirage_core::{AnalysisEngine, CoreError, LoadOptions, ProjectDb, sha256_hex};
 use mirage_ghidra::GhidraEngine;
 use mirage_mcp::McpServer;
 
-fn parse_args() -> anyhow::Result<(PathBuf, PathBuf)> {
+const USAGE: &str = "usage: mirage-mcp --binary <path> [options]
+
+  --db <path>           project database (default: <binary>.mirage.sqlite)
+  --processor <id>      read raw bytes as this processor, such as ARM:LE:32:Cortex:default
+  --base <address>      address of the first raw byte (default: 0)
+  --signatures <folder> library signatures made by Mirage
+  --processors          list every processor and exit";
+
+struct Args {
+    binary: PathBuf,
+    db: PathBuf,
+    /// Without any, the program is read the way it was in the app.
+    options: Option<LoadOptions>,
+    signatures: Option<PathBuf>,
+}
+
+fn parse_args() -> anyhow::Result<Args> {
     let mut args = std::env::args().skip(1);
     let mut binary: Option<PathBuf> = None;
     let mut db: Option<PathBuf> = None;
+    let mut signatures = None;
+    let mut options: Option<LoadOptions> = None;
 
     while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .with_context(|| format!("expected a value after {arg}"))
+        };
         match arg.as_str() {
-            "--binary" => {
-                let path = args.next().context("expected path after --binary")?;
-                binary = Some(PathBuf::from(path));
+            "--binary" => binary = Some(value()?.into()),
+            "--db" => db = Some(value()?.into()),
+            "--signatures" => signatures = Some(value()?.into()),
+            "--processor" => options.get_or_insert_default().processor = Some(value()?),
+            "--base" => {
+                let text = value()?;
+                let digits = text.strip_prefix("0x").unwrap_or(&text);
+                options.get_or_insert_default().base = u64::from_str_radix(digits, 16)
+                    .with_context(|| format!("{text} is not a hexadecimal address"))?;
             }
-            "--db" => {
-                let path = args.next().context("expected path after --db")?;
-                db = Some(PathBuf::from(path));
+            "--processors" => {
+                for processor in GhidraEngine::new().processors() {
+                    println!("{:<45}{}", processor.id, processor.description);
+                }
+                std::process::exit(0);
             }
             "--help" | "-h" => {
-                eprintln!("usage: mirage-mcp --binary <path> [--db <path>]");
+                eprintln!("{USAGE}");
                 std::process::exit(0);
             }
             other => bail!("unknown argument: {other}"),
         }
     }
 
-    let binary_path = binary.context("missing required --binary <path>")?;
-    let db_path = db.unwrap_or_else(|| {
-        let mut p = binary_path.as_os_str().to_os_string();
+    let binary = binary.context("missing required --binary <path>")?;
+    let db = db.unwrap_or_else(|| {
+        let mut p = binary.as_os_str().to_os_string();
         p.push(".mirage.sqlite");
         PathBuf::from(p)
     });
-    Ok((binary_path, db_path))
+    Ok(Args {
+        binary,
+        db,
+        options,
+        signatures,
+    })
+}
+
+fn saved_options(db: &ProjectDb, binary: &Path) -> anyhow::Result<LoadOptions> {
+    Ok(db.load_options(&sha256_hex(&std::fs::read(binary)?))?)
 }
 
 fn main() -> anyhow::Result<()> {
-    let (binary_path, db_path) = parse_args()?;
+    let args = parse_args()?;
+    let binary = args.binary.display();
+    if !args.binary.is_file() {
+        bail!("there is no file '{binary}'");
+    }
+    let db = ProjectDb::open(&args.db)
+        .with_context(|| format!("failed to open project db '{}'", args.db.display()))?;
+    let options = match args.options {
+        Some(options) => options,
+        None => saved_options(&db, &args.binary)?,
+    };
     let mut engine = GhidraEngine::new();
-    engine
-        .load_binary(&binary_path)
-        .with_context(|| format!("failed to load binary '{}'", binary_path.display()))?;
-    let db = ProjectDb::open(&db_path)
-        .with_context(|| format!("failed to open project db '{}'", db_path.display()))?;
+    if let Some(folder) = &args.signatures {
+        engine.use_signatures(folder);
+    }
+    match engine.load_with(&args.binary, &options) {
+        Err(CoreError::UnknownFormat { .. }) => {
+            bail!(
+                "'{binary}' does not say what it is. Choose a --processor; --processors lists them"
+            )
+        }
+        result => result.with_context(|| format!("failed to load binary '{binary}'"))?,
+    }
 
     let server = McpServer::new(Arc::new(engine), Arc::new(Mutex::new(db)));
     let stdin = io::stdin();

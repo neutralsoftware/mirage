@@ -6,6 +6,7 @@ use gpui::{
 use mirage_core::{Address, EditKind, Xref};
 
 use super::Workspace;
+use super::processor::Chooser;
 use super::text::{caption, key_cap};
 use crate::assistant::NAMES;
 use crate::command::ENTRIES;
@@ -41,6 +42,7 @@ pub enum Dialog {
     Settings {
         index: usize,
     },
+    Processor(Chooser),
     Shortcuts,
     Guide,
     Message {
@@ -104,6 +106,7 @@ impl Workspace {
                 }
                 _ => {}
             },
+            Some(Dialog::Processor(_)) => self.processor_key(event, cx),
             Some(Dialog::Message { .. }) if key == "enter" => self.dialog = None,
             _ => {}
         }
@@ -279,6 +282,7 @@ impl Workspace {
                 (680., self.render_references(*to, rows, *index, cx))
             }
             Dialog::Settings { index } => (560., self.render_settings(*index, cx)),
+            Dialog::Processor(chooser) => (680., self.render_processor(chooser, cx)),
             Dialog::Shortcuts => (820., self.render_shortcuts(window)),
             Dialog::Guide => (760., render_guide(window)),
             Dialog::Message { title, text } => (

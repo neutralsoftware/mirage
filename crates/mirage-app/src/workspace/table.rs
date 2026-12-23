@@ -518,6 +518,14 @@ impl Workspace {
                             event.position,
                             match this.view {
                                 View::Types => vec![Command::Follow, Command::Declare],
+                                View::Imports => vec![
+                                    Command::Follow,
+                                    Command::References,
+                                    Command::OpenLibrary,
+                                    Command::Comment,
+                                    Command::CopyName,
+                                    Command::CopyAddress,
+                                ],
                                 _ => vec![
                                     Command::Follow,
                                     Command::References,

@@ -1,7 +1,7 @@
 //! What kind of program this is, at a glance.
 
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
-use mirage_core::FunctionOrigin;
+use mirage_core::{BinaryFormat, FunctionOrigin};
 
 use super::Workspace;
 use super::text::caption;
@@ -80,8 +80,27 @@ impl Workspace {
         let most = popular.first().map_or(1, |p| p.0) as f32;
 
         let mut libraries: std::collections::BTreeMap<&str, usize> = Default::default();
-        for library in program.imports.iter().filter_map(|i| i.library.as_deref()) {
+        let is_archive = info.format == BinaryFormat::Archive;
+        let names = program.functions.iter().filter(|_| is_archive);
+        let names = names.filter_map(|f| f.library.as_deref());
+        let imported = program.imports.iter().filter(|_| !is_archive);
+        for library in names.chain(imported.filter_map(|i| i.library.as_deref())) {
             *libraries.entry(library).or_default() += 1;
+        }
+        let recognized = program
+            .functions
+            .iter()
+            .filter(|f| f.origin == FunctionOrigin::Library)
+            .count();
+        if recognized > 0 {
+            facts.push((
+                "Static code",
+                format!("{recognized} functions recognized by signature"),
+            ));
+        }
+        if info.slices.len() > 1 {
+            let slices: Vec<_> = info.slices.iter().map(|slice| slice.name()).collect();
+            facts.insert(1, ("Also for", slices.join(", ")));
         }
         let largest = info
             .sections
@@ -267,30 +286,61 @@ impl Workspace {
                                         }),
                                 ),
                             )
-                            .child(group("Libraries").flex_1().children(
-                                libraries.into_iter().map(|(name, count)| {
-                                    let short = name.rsplit('/').next().unwrap_or(name).to_string();
-                                    mono()
-                                        .flex()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .w(px(36.))
-                                                .flex_none()
-                                                .text_color(theme::text_secondary())
-                                                .child(count.to_string()),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(SharedString::from(short)),
-                                        )
-                                }),
-                            )),
+                            .child(
+                                group(if is_archive { "Members" } else { "Libraries" })
+                                    .flex_1()
+                                    .children(libraries.into_iter().enumerate().map(
+                                        |(n, (name, count))| {
+                                            let short =
+                                                name.rsplit('/').next().unwrap_or(name).to_string();
+                                            let library = name.to_string();
+                                            mono()
+                                                .id(("library", n))
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(theme::bg_hover()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    match is_archive {
+                                                        true => this.show_member(&library, cx),
+                                                        false => this
+                                                            .open_library_file(&library, None, cx),
+                                                    }
+                                                }))
+                                                .flex()
+                                                .gap_3()
+                                                .child(
+                                                    div()
+                                                        .w(px(36.))
+                                                        .flex_none()
+                                                        .text_color(theme::text_secondary())
+                                                        .child(count.to_string()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(SharedString::from(short)),
+                                                )
+                                        },
+                                    )),
+                            ),
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl Workspace {
+    /// Goes to the first function of an object file inside a static library.
+    fn show_member(&mut self, member: &str, cx: &mut Context<Self>) {
+        let functions = self.project.as_ref().map(|p| &p.program.functions);
+        let first = functions.and_then(|functions| {
+            let mut of_member = functions.iter();
+            of_member.find(|f| f.library.as_deref() == Some(member))
+        });
+        if let Some(address) = first.map(|f| f.address) {
+            self.go_to(address, cx);
+        }
     }
 }
 

@@ -9,6 +9,14 @@ use super::*;
 
 const MAIN: Address = 0x1001870;
 
+fn fixture(name: &str) -> PathBuf {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mirage-ghidra/tests/fixtures"
+    );
+    PathBuf::from(folder).join(name)
+}
+
 /// A window with a copy of `shop.elf` open.
 fn open(
     cx: &mut TestAppContext,
@@ -18,12 +26,11 @@ fn open(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let program = dir.join("shop.elf");
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../mirage-ghidra/tests/fixtures/shop.elf"
-    );
-    std::fs::copy(fixture, &program).unwrap();
-    let worker = WorkerHandle::spawn(Box::new(mirage_ghidra::GhidraEngine::new()));
+    std::fs::copy(fixture("shop.elf"), &program).unwrap();
+    let mut engine: Box<dyn mirage_core::AnalysisEngine> =
+        Box::new(mirage_ghidra::GhidraEngine::new());
+    engine.use_signatures(&crate::paths::signatures());
+    let worker = WorkerHandle::spawn(engine);
     let path = program.clone();
     let (view, window) = cx.add_window_view(|window, cx| {
         let mut this = Workspace::new(worker, Some(path), None, window, cx);
@@ -229,4 +236,84 @@ fn the_sample_opens_and_becomes_a_project(cx: &mut TestAppContext) {
         assert!(std::path::Path::new(path).ends_with("Examples/shop.elf"));
         assert!(this.recents.items[0].path.ends_with("Examples/shop.elf"));
     });
+}
+
+#[gpui::test]
+fn raw_bytes_ask_for_a_processor_once(cx: &mut TestAppContext) {
+    let (view, program, mut window) = open(cx, "raw");
+    let dump = program.with_file_name("dump.bin");
+    // int f(int a) { return a + 1; }
+    std::fs::write(&dump, b"\x55\x48\x89\xe5\x8d\x47\x01\x5d\xc3").unwrap();
+    view.update(&mut window, |this, cx| this.open_program(dump.clone(), cx));
+    window.run_until_parked();
+    view.read_with(&window, |this, _| {
+        assert!(matches!(this.dialog, Some(Dialog::Processor(_))));
+    });
+    window.simulate_keystrokes("x 8 6 space 6 4 tab secondary-a 0 x 4 0 0 0 enter");
+    window.run_until_parked();
+    let is_read = |this: &Workspace| {
+        let info = &this.project.as_ref().unwrap().program.info;
+        assert!(this.dialog.is_none());
+        assert!(info.language_id.starts_with("x86:LE:64"));
+        assert_eq!(info.sections[0].address, 0x4000);
+        assert!(
+            this.open
+                .as_ref()
+                .unwrap()
+                .function
+                .code
+                .text()
+                .contains("+ 1")
+        );
+    };
+    view.read_with(&window, |this, _| is_read(this));
+    // The answer is part of the project.
+    view.update(&mut window, |this, cx| {
+        this.close_program();
+        this.open_program(dump, cx);
+    });
+    window.run_until_parked();
+    view.read_with(&window, |this, _| is_read(this));
+}
+
+#[gpui::test]
+fn libraries_name_the_functions_they_left_in_programs(cx: &mut TestAppContext) {
+    let (view, program, mut window) = open(cx, "library");
+    let folder = program.parent().unwrap();
+    for (from, to) in [
+        ("libstack-linux-x64.a", "libstack.a"),
+        ("uses-stack.elf", "app"),
+    ] {
+        std::fs::copy(fixture(from), folder.join(to)).unwrap();
+    }
+    let mut show = |file: &str| {
+        view.update(&mut window, |this, cx| {
+            this.open_program(folder.join(file), cx)
+        });
+        window.run_until_parked();
+        view.read_with(&window, |this, _| {
+            let functions = &this.project.as_ref().unwrap().program.functions;
+            let of_library =
+                |f: &&mirage_core::FunctionInfo| f.origin == mirage_core::FunctionOrigin::Library;
+            functions.iter().filter(of_library).count()
+        })
+    };
+    assert_eq!(show("app"), 0);
+    show("libstack.a");
+    view.update(&mut window, |this, cx| {
+        this.show(View::Overview, cx);
+        this.run(Command::SaveSignatures, cx);
+    });
+    window.run_until_parked();
+    let mut show = |file: &str| {
+        view.update(&mut window, |this, cx| {
+            this.open_program(folder.join(file), cx)
+        });
+        window.run_until_parked();
+        view.read_with(&window, |this, _| {
+            let functions = &this.project.as_ref().unwrap().program.functions;
+            functions.iter().any(|f| f.name == "stack_push")
+        })
+    };
+    assert!(show("app"));
 }

@@ -12,6 +12,7 @@ mod command;
 mod fuzzy;
 mod input;
 mod listing;
+mod locate;
 mod paths;
 mod project;
 mod recents;
@@ -53,7 +54,8 @@ fn parse_args() -> (Option<PathBuf>, Option<PathBuf>) {
 
 fn main() {
     let (initial_binary, initial_db) = parse_args();
-    let engine: Box<dyn AnalysisEngine> = Box::new(mirage_ghidra::GhidraEngine::new());
+    let mut engine: Box<dyn AnalysisEngine> = Box::new(mirage_ghidra::GhidraEngine::new());
+    engine.use_signatures(&paths::signatures());
     let worker = WorkerHandle::spawn(engine);
 
     application_run(initial_binary, initial_db, worker);

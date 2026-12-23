@@ -9,10 +9,11 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use mirage_core::{
-    Address, AnalysisEngine, BinaryInfo, CallGraph, DataModel, DataSymbol, Decompilation,
-    EditEntry, EditKind, EditSource, ExportInfo, FlowGraph, FunctionInfo, HeuristicReport,
-    ImportInfo, Instruction, NewEdit, ProjectAnnotations, ProjectDb, SourceLocation, StringInfo,
-    TypeLibrary, XrefTable, analyze_function_heuristics,
+    Address, AnalysisEngine, BinaryInfo, CallGraph, CoreError, DataModel, DataSymbol,
+    Decompilation, EditEntry, EditKind, EditSource, ExportInfo, FlowGraph, FunctionInfo,
+    HeuristicReport, ImportInfo, Instruction, LoadOptions, NewEdit, ProcessorInfo,
+    ProjectAnnotations, ProjectDb, SourceLocation, StringInfo, TypeLibrary, XrefTable,
+    analyze_function_heuristics,
 };
 
 /// Everything known about a program that does not depend on the selected function.
@@ -61,6 +62,21 @@ pub struct Change {
     pub problems: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadError {
+    /// Nothing says what the file is, so the user has to choose a processor.
+    Unknown {
+        has_addresses: bool,
+    },
+    Failed(String),
+}
+
+impl From<String> for LoadError {
+    fn from(text: String) -> Self {
+        Self::Failed(text)
+    }
+}
+
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 #[derive(Clone)]
@@ -89,24 +105,51 @@ impl WorkerHandle {
         Self { jobs }
     }
 
-    fn run<R: Send + 'static>(
+    fn run<R: Send + 'static, E: From<String> + Send + 'static>(
         &self,
-        job: impl FnOnce(&mut Worker) -> Result<R, String> + Send + 'static,
-    ) -> Result<R, String> {
+        job: impl FnOnce(&mut Worker) -> Result<R, E> + Send + 'static,
+    ) -> Result<R, E> {
         let (reply, answer) = mpsc::channel();
         let job: Job = Box::new(move |worker| {
             let _ = reply.send(job(worker));
         });
         self.jobs
             .send(job)
-            .map_err(|_| "The analysis thread has stopped")?;
+            .map_err(|_| "The analysis thread has stopped".to_string())?;
         answer
             .recv()
-            .map_err(|_| "The analysis stopped unexpectedly")?
+            .map_err(|_| "The analysis stopped unexpectedly".to_string())?
     }
 
-    pub fn load(&self, path: PathBuf, db_path: Option<PathBuf>) -> Result<Program, String> {
-        self.run(move |worker| worker.load(&path, db_path))
+    /// Opens a program. Without options it is read the way it was last time.
+    pub fn load(
+        &self,
+        path: PathBuf,
+        db_path: Option<PathBuf>,
+        options: Option<LoadOptions>,
+    ) -> Result<Program, LoadError> {
+        self.run(move |worker| worker.load(&path, db_path, options))
+    }
+
+    /// Everything raw bytes can be read as.
+    pub fn processors(&self) -> Vec<ProcessorInfo> {
+        self.run(|worker| Ok::<_, String>(worker.engine.processors().to_vec()))
+            .unwrap_or_default()
+    }
+
+    /// Saves what the functions of the open library look like, to know them in other programs.
+    pub fn save_signatures(&self) -> Result<usize, String> {
+        self.run(|worker| {
+            let (signatures, count) = worker.engine.make_signatures().map_err(text)?;
+            let info = worker.engine.binary_info().ok_or("No program is open")?;
+            let folder = crate::paths::signatures();
+            std::fs::create_dir_all(&folder).map_err(text)?;
+            let stem = Path::new(&info.path).file_stem().unwrap_or_default();
+            let arch = crate::project::arch_name(info).replace(['/', ' '], "-");
+            let name = format!("{}-{arch}.sig", stem.to_string_lossy());
+            std::fs::write(folder.join(name), signatures).map_err(text)?;
+            Ok(count)
+        })
     }
 
     /// Reads debug information from another file and starts the analysis over with it.
@@ -243,17 +286,38 @@ impl Worker {
         self.project().map(|p| p.hash.clone())
     }
 
-    fn load(&mut self, path: &Path, explicit: Option<PathBuf>) -> Result<Program, String> {
-        self.engine.load_binary(path).map_err(text)?;
+    fn load(
+        &mut self,
+        path: &Path,
+        explicit: Option<PathBuf>,
+        options: Option<LoadOptions>,
+    ) -> Result<Program, LoadError> {
+        let chosen = options.is_some();
+        // Reading the file twice is cheap next to analyzing it as the wrong thing.
+        let options = match options {
+            Some(options) => options,
+            None => saved_options(path, explicit.as_deref()).unwrap_or_default(),
+        };
+        self.engine
+            .load_with(path, &options)
+            .map_err(|err| match err {
+                CoreError::UnknownFormat { has_addresses, .. } => {
+                    LoadError::Unknown { has_addresses }
+                }
+                err => LoadError::Failed(text(err)),
+            })?;
         let info = self
             .engine
             .binary_info()
-            .ok_or("The file could not be read")?;
+            .ok_or("The file could not be read".to_string())?;
         let hash = info.binary_hash.clone();
         let (db, db_path) = open_db(path, explicit, &hash)?;
+        if chosen {
+            db.set_load_options(&hash, &options).map_err(text)?;
+        }
         self.db = Some(Project { db, db_path, hash });
         self.sync()?;
-        self.program()
+        Ok(self.program()?)
     }
 
     fn program(&self) -> Result<Program, String> {
@@ -321,6 +385,37 @@ impl Worker {
     }
 }
 
+fn beside(binary: &Path) -> PathBuf {
+    let mut path = binary.as_os_str().to_os_string();
+    path.push(".mirage.sqlite");
+    path.into()
+}
+
+fn in_projects(hash: &str) -> PathBuf {
+    crate::paths::data_dir()
+        .join("Projects")
+        .join(format!("{hash}.sqlite"))
+}
+
+/// How a program that was open before was read, if it has a project.
+fn saved_options(binary: &Path, explicit: Option<&Path>) -> Option<LoadOptions> {
+    let hash = || Some(mirage_core::sha256_hex(&std::fs::read(binary).ok()?));
+    let known = match explicit {
+        Some(path) => path.to_path_buf(),
+        None => beside(binary),
+    };
+    let (path, hash) = match known.exists() {
+        true => (known, hash()?),
+        // Only programs in read-only folders have a project here.
+        false => {
+            let hash = hash()?;
+            (in_projects(&hash), hash)
+        }
+    };
+    let db = path.exists().then(|| ProjectDb::open(&path))?;
+    db.ok()?.load_options(&hash).ok()
+}
+
 /// The database sits next to the program, or in the user's data folder when that is read-only.
 fn open_db(
     binary: &Path,
@@ -330,15 +425,12 @@ fn open_db(
     if let Some(path) = explicit {
         return Ok((ProjectDb::open(&path).map_err(text)?, path));
     }
-    let mut beside = binary.as_os_str().to_os_string();
-    beside.push(".mirage.sqlite");
-    let beside = PathBuf::from(beside);
+    let beside = beside(binary);
     match ProjectDb::open(&beside) {
         Ok(db) => Ok((db, beside)),
         Err(_) if !beside.exists() => {
-            let root = crate::paths::data_dir().join("Projects");
-            std::fs::create_dir_all(&root).map_err(text)?;
-            let path = root.join(format!("{hash}.sqlite"));
+            let path = in_projects(hash);
+            std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(text)?;
             Ok((ProjectDb::open(&path).map_err(text)?, path))
         }
         Err(err) => Err(text(err)),
@@ -428,7 +520,9 @@ mod tests {
         let db = std::env::temp_dir().join(format!("mirage-{name}-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&db);
         let worker = WorkerHandle::spawn(Box::new(FakeEngine::default()));
-        let program = worker.load("fake.exe".into(), Some(db.clone())).unwrap();
+        let program = worker
+            .load("fake.exe".into(), Some(db.clone()), None)
+            .unwrap();
         assert_eq!(program.functions.len(), 1);
         (worker, db)
     }
