@@ -100,18 +100,7 @@ fn every_view_survives_keys_and_clicks(cx: &mut TestAppContext) {
 #[gpui::test]
 fn every_dialog_opens_and_closes(cx: &mut TestAppContext) {
     let (view, _, mut window) = open(cx, "dialogs");
-    for keys in [
-        "g",
-        "n",
-        "y",
-        ";",
-        "a",
-        "x",
-        "?",
-        "f1",
-        "secondary-,",
-        "insert",
-    ] {
+    for keys in ["g", "n", "y", ";", "x", "?", "f1", "secondary-,", "insert"] {
         window.simulate_keystrokes(keys);
         view.read_with(&window, |this, _| assert!(this.dialog.is_some(), "{keys}"));
         window.simulate_keystrokes("down up left right");
@@ -316,4 +305,23 @@ fn libraries_name_the_functions_they_left_in_programs(cx: &mut TestAppContext) {
         })
     };
     assert!(show("app"));
+}
+
+#[gpui::test]
+fn questions_are_typed_next_to_the_code(cx: &mut TestAppContext) {
+    let (view, _, mut window) = open(cx, "chat");
+    window.simulate_keystrokes("a n ; g");
+    view.read_with(&window, |this, _| {
+        assert_eq!(this.side, Side::Chat);
+        assert_eq!(this.chat.input.text(), "n;g");
+        assert!(this.dialog.is_none());
+    });
+    window.simulate_keystrokes("shift-enter x enter");
+    view.read_with(&window, |this, _| assert!(this.chat.input.is_empty()));
+    window.simulate_keystrokes("escape g");
+    view.read_with(&window, |this, _| {
+        assert!(matches!(this.dialog, Some(Dialog::Prompt { .. })));
+    });
+    window.simulate_keystrokes("escape secondary-j n");
+    window.run_until_parked();
 }

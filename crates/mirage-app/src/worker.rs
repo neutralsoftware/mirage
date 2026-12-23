@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
+use serde::{Serialize, de::DeserializeOwned};
+
 use mirage_core::{
     Address, AnalysisEngine, BinaryInfo, CallGraph, CoreError, DataModel, DataSymbol,
     Decompilation, EditEntry, EditKind, EditSource, ExportInfo, FlowGraph, FunctionInfo,
@@ -156,8 +158,34 @@ impl WorkerHandle {
     pub fn load_debug_info(&self, path: PathBuf) -> Result<(String, Program), String> {
         self.run(move |worker| {
             let summary = worker.engine.load_debug_info(&path).map_err(text)?;
+            let project = worker.project()?;
+            let stored = project.db.set_setting(&project.hash, "symbols", &path);
+            stored.map_err(text)?;
             worker.sync()?;
             Ok((summary, worker.program()?))
+        })
+    }
+
+    /// Something remembered with the project that is not an edit.
+    pub fn setting<T: DeserializeOwned + Send + 'static>(
+        &self,
+        key: &'static str,
+    ) -> Result<Option<T>, String> {
+        self.run(move |worker| {
+            let project = worker.project()?;
+            project.db.setting(&project.hash, key).map_err(text)
+        })
+    }
+
+    pub fn set_setting<T: Serialize + Send + 'static>(
+        &self,
+        key: &'static str,
+        value: T,
+    ) -> Result<(), String> {
+        self.run(move |worker| {
+            let project = worker.project()?;
+            let stored = project.db.set_setting(&project.hash, key, &value);
+            stored.map_err(text)
         })
     }
 
@@ -315,6 +343,11 @@ impl Worker {
         if chosen {
             db.set_load_options(&hash, &options).map_err(text)?;
         }
+        let symbols: Option<PathBuf> = db.setting(&hash, "symbols").map_err(text)?;
+        if let Some(symbols) = symbols.filter(|path| path.exists()) {
+            // Without them the program is still worth a look.
+            let _ = self.engine.load_debug_info(&symbols);
+        }
         self.db = Some(Project { db, db_path, hash });
         self.sync()?;
         Ok(self.program()?)
@@ -438,7 +471,7 @@ fn open_db(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::sync::Mutex;
 
     use mirage_core::{ArchKind, BinaryFormat, CoreResult, FunctionOrigin};
@@ -525,6 +558,15 @@ mod tests {
             .unwrap();
         assert_eq!(program.functions.len(), 1);
         (worker, db)
+    }
+
+    /// A program with one function, for tests of other modules.
+    pub fn program() -> Program {
+        let db = std::env::temp_dir().join(format!("mirage-one-{}.sqlite", std::process::id()));
+        let worker = WorkerHandle::spawn(Box::new(FakeEngine::default()));
+        let program = worker.load("fake.exe".into(), Some(db.clone()), None);
+        let _ = std::fs::remove_file(db);
+        program.unwrap()
     }
 
     fn code(worker: &WorkerHandle) -> String {

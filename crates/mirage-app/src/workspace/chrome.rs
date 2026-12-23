@@ -8,7 +8,6 @@ use gpui::{
 use super::text::key_cap;
 use super::{Divider, Pane, Side, View, Workspace, titlebar};
 use crate::art;
-use crate::assistant::NAMES;
 use crate::command::Command;
 use crate::theme;
 
@@ -87,8 +86,12 @@ impl Workspace {
                 .child(div().flex_1())
                 .child(self.title_button(
                     "ask",
-                    if self.asking { "Thinking…" } else { "Ask AI" },
-                    self.asking,
+                    if self.chat.is_busy() {
+                        "Thinking…"
+                    } else {
+                        "Ask AI"
+                    },
+                    self.side == Side::Chat,
                     Command::Ask,
                     cx,
                 ))
@@ -350,7 +353,7 @@ impl Workspace {
                 project.program.functions.len()
             )))
             .child(part(format!("{} edits", project.program.edits.log_len)))
-            .child(part(NAMES[self.settings.provider].into()))
+            .child(part(self.settings.provider().name().into()))
             .into_any_element()
     }
 

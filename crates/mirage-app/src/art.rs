@@ -195,6 +195,13 @@ pub fn bar(fraction: f32, width: usize) -> String {
         .collect()
 }
 
+/// Turns while something works.
+pub fn spinner() -> &'static str {
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let frame = time.map_or(0, |d| d.as_millis() / 120) as usize;
+    ["|", "/", "-", "\\"][frame % 4]
+}
+
 /// A block of light travelling through a bar, for work of unknown length.
 pub fn progress(frame: usize, width: usize) -> String {
     let at = frame % (width + 8);

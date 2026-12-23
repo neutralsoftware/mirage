@@ -8,7 +8,7 @@ use mirage_core::{Address, EditKind, Xref};
 use super::Workspace;
 use super::processor::Chooser;
 use super::text::{caption, key_cap};
-use crate::assistant::NAMES;
+use crate::agent::{Provider, Status};
 use crate::command::ENTRIES;
 use crate::input::Input;
 use crate::project::parse_address;
@@ -24,7 +24,6 @@ pub enum Prompt {
     Signature(Address),
     Comment(Address),
     Declare,
-    Ask,
     Model,
 }
 
@@ -127,7 +126,7 @@ impl Workspace {
             1 => settings.code_size = (settings.code_size + by as f32).clamp(9., 24.),
             2 => settings.show_bytes ^= true,
             3 => settings.vim ^= true,
-            4 => settings.provider = turn(settings.provider, NAMES.len()),
+            4 => settings.provider = turn(settings.provider, Provider::ALL.len()),
             _ => {
                 let model = settings.models[settings.provider].clone();
                 return self.ask_for(Prompt::Model, model);
@@ -162,10 +161,6 @@ impl Workspace {
                     }
                     None => refuse(self, "There is no such address or name"),
                 };
-            }
-            Prompt::Ask => {
-                self.dialog = None;
-                return self.ask(value, cx);
             }
             Prompt::Model => {
                 self.settings.models[self.settings.provider] = value;
@@ -214,53 +209,6 @@ impl Workspace {
                 Err(err) => refuse(this, &err),
             },
         );
-    }
-
-    fn ask(&mut self, question: String, cx: &mut Context<Self>) {
-        let (Some(open), Some(project)) = (&self.open, &self.project) else {
-            return;
-        };
-        if self.asking {
-            return;
-        }
-        self.asking = true;
-        let request = crate::assistant::Request {
-            db: project.program.db_path.clone(),
-            hash: project.program.info.binary_hash.clone(),
-            address: open.function.address,
-            name: project.label(open.function.address),
-            code: open.function.code.text(),
-            locals: open
-                .function
-                .code
-                .locals
-                .iter()
-                .map(|l| (l.name.clone(), l.original.clone()))
-                .collect(),
-            question,
-        };
-        let settings = self.settings.clone();
-        let session = self.session;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { settings.propose(request) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.asking = false;
-                match result {
-                    _ if this.session != session => {}
-                    // The new proposals show up as soon as the database is read again.
-                    Ok(count) => {
-                        this.say(format!("{count} suggestions"));
-                        this.side = super::Side::Proposals;
-                    }
-                    Err(err) => this.fail(format!("{err:#}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn render_dialog(
@@ -345,7 +293,7 @@ impl Workspace {
                 .map(|p| p.label(address))
                 .unwrap_or_default()
         };
-        let provider = NAMES[self.settings.provider];
+        let provider = self.settings.provider().name();
         let (title, hint, placeholder) = match prompt {
             Prompt::Goto => ("Go to".to_string(), String::new(), "main, 0x401000"),
             Prompt::Rename(address) => (
@@ -377,14 +325,6 @@ impl Workspace {
                 "Declare a C type".into(),
                 "Structures, unions, enums, typedefs and prototypes.".into(),
                 "struct Point { int x; int y; };",
-            ),
-            Prompt::Ask => (
-                "Ask AI".into(),
-                format!(
-                    "Sends the C code of this function to {provider}. Suggested names, types and \
-                     comments wait for your review."
-                ),
-                "What does this do?",
             ),
             Prompt::Model => (
                 format!("Model for {provider}"),
@@ -450,11 +390,7 @@ impl Workspace {
                             .text_color(theme::accent_ink())
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.86))
-                            .child(if *prompt == Prompt::Ask {
-                                "Ask"
-                            } else {
-                                "Done"
-                            })
+                            .child("Done")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.submit(cx);
                                 cx.notify();
@@ -561,8 +497,13 @@ impl Workspace {
             ("Vim keys", "Motions, counts and a Space leader", on(s.vim)),
             (
                 "AI provider",
-                "Uses its command line tool, with your account",
-                NAMES[s.provider].into(),
+                match self.chat.status[s.provider] {
+                    Some(Status::Missing) => "Not installed on this computer",
+                    Some(Status::SignedOut) => "Not signed in yet",
+                    Some(Status::Ready) => "Installed and signed in",
+                    None => "Uses its command line tool, with your account",
+                },
+                s.provider().name().into(),
             ),
             (
                 "Model",

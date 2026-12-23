@@ -3347,6 +3347,7 @@ dependencies = [
  "gpui",
  "mirage-core",
  "mirage-ghidra",
+ "mirage-mcp",
  "serde",
  "serde_json",
 ]

@@ -6,8 +6,8 @@
 // Release builds are GUI programs: without this Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod art;
-mod assistant;
 mod command;
 mod fuzzy;
 mod input;
@@ -16,6 +16,7 @@ mod locate;
 mod paths;
 mod project;
 mod recents;
+mod settings;
 mod theme;
 mod worker;
 mod workspace;
@@ -53,6 +54,15 @@ fn parse_args() -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 fn main() {
+    // The agents that the user talks to see the open program through this same executable.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        let engine = Box::new(mirage_ghidra::GhidraEngine::new());
+        if let Err(err) = mirage_mcp::cli::run(std::env::args().skip(2), engine) {
+            eprintln!("{err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let (initial_binary, initial_db) = parse_args();
     let mut engine: Box<dyn AnalysisEngine> = Box::new(mirage_ghidra::GhidraEngine::new());
     engine.use_signatures(&paths::signatures());

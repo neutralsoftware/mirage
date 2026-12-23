@@ -1,6 +1,7 @@
 //! The window: what is open, where the user is, and what happens when they act.
 
 mod calls;
+mod chat;
 mod chrome;
 mod code;
 mod dialog;
@@ -32,12 +33,12 @@ use gpui::{
 };
 use mirage_core::{Address, EditKind, LoadOptions, LocalVar, TextGraph, TokenKind};
 
-use crate::assistant::Settings;
 use crate::command::{self, Command};
 use crate::input::Input;
 use crate::listing::{self, Row};
 use crate::project::Project;
 use crate::recents::{Recent, Recents, now};
+use crate::settings::Settings;
 use crate::theme;
 use crate::worker::{Change, Function, LoadError, Program, WorkerHandle};
 
@@ -107,6 +108,8 @@ pub enum Pane {
     /// The filter of the function list.
     FunctionFilter,
     TableFilter,
+    /// The question to the agent.
+    Chat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +117,7 @@ pub enum Side {
     Hidden,
     Details,
     Proposals,
+    Chat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,7 +211,7 @@ pub struct Workspace {
     menu: Option<Menu>,
     status: Option<(String, Instant)>,
     prefix: String,
-    asking: bool,
+    chat: chat::Chat,
     exporting: Option<(usize, usize)>,
 }
 
@@ -265,7 +269,7 @@ impl Workspace {
             menu: None,
             status: None,
             prefix: String::new(),
-            asking: false,
+            chat: chat::Chat::default(),
             exporting: None,
         };
         crate::command::set_vim(this.settings.vim);
@@ -311,7 +315,7 @@ impl Workspace {
                     .await;
                 let alive = this.update_in(cx, |this, window, cx| {
                     let is_busy = this.opening.is_some()
-                        || this.asking
+                        || this.chat.is_busy()
                         || this.exporting.is_some()
                         || this.pending.is_some();
                     let shimmers = this.project.is_none() && window.is_window_active();
@@ -367,7 +371,10 @@ impl Workspace {
                         .saturating_sub(project.program.edits.proposals.len());
                     project.program.edits = edits;
                     if new > 0 {
-                        this.side = Side::Proposals;
+                        // The conversation says so itself.
+                        if this.side != Side::Chat {
+                            this.side = Side::Proposals;
+                        }
                         this.say(format!(
                             "{new} new proposal{}",
                             if new == 1 { "" } else { "s" }
@@ -526,6 +533,7 @@ impl Workspace {
         self.exporting = None;
         self.menu = None;
         self.start = start::Start::default();
+        self.chat = chat::Chat::new(Default::default(), self.chat.status);
     }
 
     fn show_program(&mut self, program: Program, cx: &mut Context<Self>) {
@@ -546,7 +554,19 @@ impl Workspace {
         self.address = start
             .or(project.program.info.sections.first().map(|s| s.address))
             .unwrap_or(0);
+        let status = self.chat.status;
+        self.chat = chat::Chat::new(Default::default(), status);
+        self.background(
+            cx,
+            |worker| worker.setting("chat"),
+            move |this, transcript, _| {
+                if let Ok(Some(transcript)) = transcript {
+                    this.chat = chat::Chat::new(transcript, status);
+                }
+            },
+        );
         self.side = match project.program.edits.proposals.is_empty() {
+            _ if self.side == Side::Chat => Side::Chat,
             false => Side::Proposals,
             true if self.side == Side::Proposals => Side::Details,
             true => self.side,
@@ -1068,8 +1088,9 @@ impl Workspace {
             Open | Palette | Settings | Shortcuts | Guide => true,
             Back => !self.back.is_empty(),
             Forward => !self.forward.is_empty(),
-            CopyCode | CopyListing | CopyGraph | Refresh | Ask | Retype | ExportListing
-            | ToggleGraph => self.open.is_some(),
+            CopyCode | CopyListing | CopyGraph | Refresh | Retype | ExportListing | ToggleGraph => {
+                self.open.is_some()
+            }
             _ => self.project.is_some(),
         }
     }
@@ -1136,7 +1157,7 @@ impl Workspace {
                     self.load_function(function, cx);
                 }
             }
-            Command::Ask => self.ask_for(Prompt::Ask, String::new()),
+            Command::Ask => self.toggle_chat(cx),
             Command::CopyAddress => self.copy(format!("{:#x}", self.subject()), "the address", cx),
             Command::CopyName => {
                 if let Some(project) = &self.project {
@@ -1213,7 +1234,10 @@ impl Workspace {
                 self.settings.code_size = (self.settings.code_size + step).clamp(9., 24.);
                 self.save_settings();
             }
-            Command::Settings => self.dialog = Some(Dialog::Settings { index: 0 }),
+            Command::Settings => {
+                self.dialog = Some(Dialog::Settings { index: 0 });
+                self.check_providers(cx);
+            }
             Command::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Command::Guide => self.dialog = Some(Dialog::Guide),
         }
@@ -1353,7 +1377,14 @@ impl Workspace {
         if self.project.is_none() && self.start_key(event, cx) {
             return;
         }
-        if self.pane == Pane::FunctionFilter || self.pane == Pane::TableFilter {
+        if self.pane == Pane::Chat && self.side != Side::Chat {
+            self.leave_chat();
+        }
+        if self.pane == Pane::Chat {
+            if self.side == Side::Chat && self.chat_key(event, cx) {
+                return;
+            }
+        } else if self.pane == Pane::FunctionFilter || self.pane == Pane::TableFilter {
             if self.filter_key(event, cx) {
                 return;
             }

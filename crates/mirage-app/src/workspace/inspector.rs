@@ -92,6 +92,7 @@ impl Workspace {
             .overflow_y_scroll()
             .bg(theme::bg_sidebar());
         match self.side {
+            Side::Chat => panel.child(self.render_chat(cx)),
             Side::Proposals => panel.child(self.render_proposals(cx)),
             _ => panel.child(self.render_details(cx)),
         }

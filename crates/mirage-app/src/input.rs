@@ -1,6 +1,9 @@
 //! A single line of editable text driven by key events.
 
-use gpui::{App, ClipboardItem, IntoElement, KeyDownEvent, SharedString, div, prelude::*, px};
+use gpui::{
+    App, ClipboardItem, HighlightStyle, IntoElement, KeyDownEvent, SharedString, StyledText, div,
+    prelude::*, px,
+};
 
 use crate::theme;
 
@@ -34,7 +37,7 @@ impl Input {
         *self = Self::default();
     }
 
-    fn insert(&mut self, text: &str) {
+    pub fn insert(&mut self, text: &str) {
         if std::mem::take(&mut self.all_selected) {
             self.text.clear();
             self.caret = 0;
@@ -118,6 +121,46 @@ impl Input {
     fn move_to(&mut self, caret: usize) {
         self.caret = caret;
         self.all_selected = false;
+    }
+
+    /// The text on as many lines as it needs. The caret is a block, which does not move the text.
+    pub fn render_lines(
+        &self,
+        placeholder: impl Into<SharedString>,
+        focused: bool,
+    ) -> impl IntoElement {
+        let caret = |color: gpui::Rgba| HighlightStyle {
+            background_color: Some(color.into()),
+            color: Some(theme::bg_field().into()),
+            ..HighlightStyle::default()
+        };
+        if self.text.is_empty() {
+            let text: SharedString = format!(" {}", placeholder.into()).into();
+            let marks = focused.then(|| (0..1, caret(theme::text_primary())));
+            return div()
+                .text_color(theme::text_muted())
+                .child(StyledText::new(text).with_highlights(marks));
+        }
+        let text = format!("{} ", self.text);
+        let mark = match self.all_selected {
+            true => (
+                0..self.text.len(),
+                HighlightStyle {
+                    background_color: Some(theme::selection().into()),
+                    ..HighlightStyle::default()
+                },
+            ),
+            false => {
+                // A line break has no width to show the caret on.
+                let end = match self.text[self.caret..].starts_with('\n') {
+                    true => self.caret,
+                    false => self.next().max(self.caret + 1),
+                };
+                (self.caret..end, caret(theme::text_primary()))
+            }
+        };
+        let marks = (focused && !mark.0.is_empty()).then_some(mark);
+        div().child(StyledText::new(text).with_highlights(marks))
     }
 
     /// The text with its caret, or the placeholder when there is none.
