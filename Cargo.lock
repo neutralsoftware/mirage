@@ -3364,6 +3364,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirage-debug"
+version = "0.1.0"
+dependencies = [
+ "gimli",
+ "mirage-core",
+ "mirage-ghidra",
+ "object 0.41.1",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "mirage-ghidra"
 version = "0.1.0"
 dependencies = [
