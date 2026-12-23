@@ -74,7 +74,8 @@ fn walk(file: &str) {
     let first = stopped(&session);
     let place = |address: u64| address.wrapping_sub(first.slide);
     assert_eq!(place(first.pc), program.at("main"));
-    assert_ne!(first.slide, 0, "the system moves this program");
+    // Windows may leave a program where it wants to be.
+    assert!(cfg!(windows) || first.slide != 0);
     if cfg!(windows) {
         assert!(first.modules.len() > 1, "{:?}", first.modules);
     }

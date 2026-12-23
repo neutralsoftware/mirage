@@ -236,8 +236,17 @@ impl Unwinder {
             state.set(roles.link[0], None);
             return Some((self.clean(link), false));
         }
+        let prologue = self.prologue(inside, slide, code, &mut *read);
+        if is_first && let Prologue::Pushed = prologue {
+            state.set(roles.fp[0], self.word(&mut *read, sp));
+            state.set(roles.sp[0], Some(sp + 2 * pointer));
+            return Some((self.word(read, sp + pointer)?, false));
+        }
+        // Without a frame of its own, the frame pointer is still the one of a caller.
+        let is_borrowed = matches!(prologue, Prologue::None);
         if let Some(fp) = state
             .get(roles.fp)
+            .filter(|_| !is_borrowed)
             .filter(|&fp| fp >= sp && fp.wrapping_sub(sp) < 8 << 20 && fp % pointer == 0)
         {
             // RISC-V keeps both words below the frame pointer.
@@ -272,9 +281,21 @@ impl Unwinder {
         words.find_map(|(n, bytes)| {
             let back = self.number(bytes).filter(|&word| is_code(word))?;
             state.set(roles.sp[0], Some(sp + (n as u64 + 1) * pointer));
-            state.set(roles.fp[0], None);
+            if !is_borrowed {
+                state.set(roles.fp[0], None);
+            }
             Some((self.clean(back), true))
         })
+    }
+
+    /// Reads how a function starts, to know whom the frame pointer belongs to.
+    fn prologue(&self, place: u64, slide: u64, code: &dyn Code, read: Read<'_>) -> Prologue {
+        let is_x86 = matches!(self.arch, ArchKind::X86 | ArchKind::X86_64);
+        let Some(start) = code.function_start(place).filter(|_| is_x86) else {
+            return Prologue::Unknown;
+        };
+        let bytes = read(start.wrapping_add(slide), 16);
+        prologue(&bytes, place - start)
     }
 
     /// Goes by the tables that compilers leave for exceptions and debuggers.
@@ -330,6 +351,44 @@ impl Unwinder {
         let back = back.or_else(|| before.get(&[of(link)?]));
         state.set(self.roles.sp[0], Some(frame));
         back
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Prologue {
+    Unknown,
+    /// The function leaves the frame pointer alone.
+    None,
+    /// The old frame pointer is on the stack, the new one is not set.
+    Pushed,
+    Done,
+}
+
+/// What the first bytes of an x86 function have done once it has come as far as `reached`.
+fn prologue(bytes: &[u8], reached: u64) -> Prologue {
+    if bytes.is_empty() {
+        return Prologue::Unknown;
+    }
+    let marks: [&[u8]; 3] = [
+        &[0xf3, 0x0f, 0x1e, 0xfa],
+        &[0xf3, 0x0f, 0x1e, 0xfb],
+        &[0x8b, 0xff],
+    ];
+    let skipped = marks.iter().find(|mark| bytes.starts_with(mark));
+    let push = skipped.map_or(0, |mark| mark.len());
+    let moves: [&[u8]; 4] = [
+        &[0x55, 0x89, 0xe5],
+        &[0x55, 0x8b, 0xec],
+        &[0x55, 0x48, 0x89, 0xe5],
+        &[0x55, 0x48, 0x8b, 0xec],
+    ];
+    let Some(frame) = moves.iter().find(|frame| bytes[push..].starts_with(frame)) else {
+        return Prologue::None;
+    };
+    match reached as usize {
+        at if at <= push => Prologue::None,
+        at if at < push + frame.len() => Prologue::Pushed,
+        _ => Prologue::Done,
     }
 }
 
@@ -482,5 +541,22 @@ impl WindowsTable {
         let back = unwinder.word(read, sp)?;
         state.set("rsp", Some(sp + 8));
         Some(back)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_whose_frame_pointer_it_is() {
+        let framed = [0x55, 0x89, 0xe5, 0x56];
+        let reached = [0, 1, 3].map(|at| prologue(&framed, at));
+        assert_eq!(reached, [Prologue::None, Prologue::Pushed, Prologue::Done]);
+        let marked = [0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5];
+        let reached = [4, 5, 8].map(|at| prologue(&marked, at));
+        assert_eq!(reached, [Prologue::None, Prologue::Pushed, Prologue::Done]);
+        assert_eq!(prologue(&[0x83, 0xec, 0x1c], 9), Prologue::None);
+        assert_eq!(prologue(&[], 9), Prologue::Unknown);
     }
 }
