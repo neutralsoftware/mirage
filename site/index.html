@@ -2,116 +2,178 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mirage — Native static analysis for macOS</title>
+<title>Mirage: read compiled programs as C</title>
+<meta name="description" content="Mirage turns Windows, Linux and macOS programs back into readable C, with the real names and types when they are there.">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
 <style>
-*{box-sizing:border-box}
-:root{color-scheme:dark;--accent:#65b5ff;--line:#253951;--paper:#0b1421}
-body{margin:0;color:#f5faff;background:radial-gradient(ellipse at 75% 30%,#081f3d,transparent 58%),#040a13;font:16px "Helvetica Neue",Arial,sans-serif}
-main{width:min(92%,1220px);margin:auto;padding-bottom:5vw}
-header,nav,.brand,.bar,footer{display:flex;align-items:center;justify-content:space-between}
-header{height:88px}
-.brand{font-size:clamp(23px,3vw,38px);font-weight:700;letter-spacing:-.022em;gap:.32em}
-svg{width:1.9em;fill:var(--accent)}
-nav{gap:2.4em}
-button,a{font:inherit;color:inherit;cursor:pointer;background:none;border:0;text-decoration:none;padding:0}
-button:hover{color:var(--accent)}
-.hero{padding:clamp(54px,5vw,86px) 0 clamp(58px,6.6vw,104px)}
-h1{font-size:clamp(46px,7.6vw,99px);line-height:1.01;letter-spacing:-.022em;margin:0;font-weight:700}
-em{font-style:normal;color:var(--accent)}
-p{font-size:clamp(18px,2.1vw,27px);line-height:1.32;color:#b9cce3;letter-spacing:-.017em;margin:25px 0 34px}
-a{display:inline-block;background:linear-gradient(120deg,#499fff,#8ecfff);color:#041125;font-weight:650;font-size:clamp(17px,1.7vw,22px);padding:.76em 1.4em;border-radius:8px;box-shadow:inset 0 0 0 1px #ffffff38}
-a:hover{filter:brightness(1.12)}
-canvas{position:absolute;top:66px;left:0;width:100%;height:clamp(510px,49vw,705px);z-index:-1;mask-image:linear-gradient(110deg,transparent 36%,#000 69%)}
-.preview{border:1px solid #4277ad;border-radius:14px;overflow:hidden;background:var(--paper);box-shadow:0 12px 70px #061b37;font-size:clamp(12px,1.15vw,16px)}
-.bar,footer{background:linear-gradient(110deg,#142740,#0d192b);padding:1em 1.25em;gap:1.6em}
-.bar b{margin-right:auto}.bar span{color:#b9cee7}
-i{display:inline-block;background:#ff635e;width:.94em;height:.94em;border-radius:100%;box-shadow:1.5em 0 #ffc246,3em 0 #45cd65;margin-right:3em}
-.grid{display:grid;grid-template-columns:23% 38% 39%;border-block:1px solid var(--line)}
-article{min-width:0;overflow:hidden}article+article{border-left:1px solid var(--line)}
-h3{margin:0;font-size:1em;border-bottom:1px solid var(--line);padding:.85em 1.1em;font-weight:550}
-pre,code,footer{font: .97em/1.76 Menlo,monospace}
-pre{margin:1em 1.1em;color:#e3f0ff}
-pre b{font-weight:400;color:#80aeff}pre span,footer{color:#91aac9}
-strong{font-weight:400;color:#8fd7ff}mark{color:#ffcb84;background:none}u{color:#a7e2ac;text-decoration:none}
-aside{padding:.75em}code{display:block;padding:.21em .7em;border-radius:5px;white-space:nowrap}code:first-child{background:#17467e}code:before{content:'ƒ';color:#75bcff;margin-right:1em}
-footer{padding:.5em 1em;font-size:.88em}
-dialog{background:#101d32;border:1px solid #335c84;border-radius:16px;color:#fafaff;max-width:min(550px,92vw);padding:28px;line-height:1.6}
-dialog::backdrop{background:#030912cc}dialog button{float:right;font-size:24px}h2{margin:0 0 22px}
-dl{display:grid;grid-template-columns:auto 1fr;gap:10px}dt{font:15px/1.6 Menlo,monospace;color:var(--accent)}dd{margin:0}
-@media(max-width:760px){header{height:64px}nav{gap:16px;font-size:13px}h1{font-size:10.7vw}.hero{padding:14vw 0 29vw}p{font-size:4.2vw}canvas{top:26vw;height:99vw;mask-image:linear-gradient(160deg,transparent 40%,black 75%)}.grid{grid-template-columns:1fr}article:first-child,.bar span{display:none}article+article{border:0;border-bottom:1px solid var(--line)}.bar{gap:1em}pre{font-size:clamp(10px,2.9vw,14px)}footer{font-size:10px}.brand{font-size:5.5vw}nav button:first-child{font-size:0}nav button:first-child:after{content:"Shortcuts";font-size:13px}}
+.hero { text-align: center; padding: 24px 0 56px }
+#scene { display: inline-block; text-align: left; background: none; border: 0; padding: 0; overflow: hidden; font-size: clamp(6px, 1.55vw, 11px); line-height: 1.15 }
+h1 { font: 400 clamp(52px, 9vw, 92px)/1.1 "Geist Pixel", monospace; letter-spacing: 0; margin: 20px 0 8px }
+.hero p { margin: 0 auto 26px; font-size: 20px }
+.hero small { display: block; margin-top: 14px; color: var(--soft); font-size: 14px }
+.shot { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line) }
+section { padding: 96px 0 0 }
+section > p { margin: 12px 0 28px }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px }
+.pair > div { min-width: 0; display: flex; flex-direction: column }
+.pair pre { flex: 1 }
+.pair p { font-size: 14px; margin-bottom: 8px }
+.graph { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); gap: 48px; align-items: center }
+.graph p { margin-top: 12px }
+.graph pre { line-height: 1.3 }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 0 40px; margin: 28px 0 0 }
+dt, dd { margin: 0; padding: 14px 0; border-top: 1px solid var(--line) }
+dd { color: var(--soft) }
+main { padding-bottom: 72px }
+@media (max-width: 800px) {
+  .pair, .graph { grid-template-columns: minmax(0, 1fr) }
+  dl { grid-template-columns: 1fr }
+  dd { border: 0; padding-top: 0 }
+  section { padding-top: 64px }
+}
 </style>
-<canvas aria-hidden="true"></canvas>
+<header>
+<a class="brand" href="index.html"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M6 60 31 14 50 42 69 14 94 60ZM12.2 64.5H94.8L90.5 71.5H16.5ZM11 76.5H44.7L41.1 81.2H13.9ZM45.3 76.5H79L76.1 81.2H48.9ZM26.6 84H50L46.9 88H29ZM62 84H85.4L83 88H65.1ZM20.7 91.5H33.8L31.7 94.2H22.3ZM57.2 91.5H70.3L68.7 94.2H59.3ZM31.8 97.5H36.7L35.4 99.2H32.9ZM69.3 97.5H74.2L73.1 99.2H70.6Z"/></svg> Mirage</a>
+<a href="guide.html">Guide</a>
+<a href="Mirage-macOS.zip" download>Download</a>
+</header>
 <main>
-<header><div class="brand"><svg viewBox="0 0 80 38" aria-hidden="true"><path d="M0 37 27 1l27 36H39L27 20 15 37ZM40 13 51 1l28 36H64L51 20l-4 4Z"/></svg>Mirage</div>
-<nav><button onclick="document.querySelector('#keys').showModal()">Keyboard shortcuts</button><button onclick="document.querySelector('#guide').showModal()">User guide</button></nav></header>
-<section class="hero"><h1>Read the binary.<br><em>See the logic.</em></h1>
-<p>Native disassembly and decompiled C,<br>side by side on macOS.</p>
-<a href="Mirage-macOS.zip" download>Download for Mac</a></section>
-<section class="preview" aria-label="Illustrative Mirage workspace">
-<div class="bar"><i></i><b>Mirage　 /　 sample　 /　 _main</b><span>Mach-O　·　Arm64</span><span>Proposals (0)　 ⌘K</span></div>
-<div class="grid">
-<article><h3>Functions</h3><aside><code>_main</code><code>_parse_args</code><code>_load_file</code><code>_analyze_buffer</code><code>_find_pattern</code><code>_print_result</code><code>_format_hex</code><code>_error_exit</code><code>_cleanup</code><code>_map_file</code></aside></article>
-<article><h3>Disassembly</h3><pre><b>_main:</b>
-<span>0x1000037d0</span>   <b>stp</b>   x29, x30, [sp, <mark>#-32</mark>]!
-<span>0x1000037d4</span>   <b>mov</b>   x29, sp
-<span>0x1000037d8</span>   <b>str</b>   x19, [sp, <mark>#16</mark>]
-<span>0x1000037dc</span>   <b>mov</b>   x19, x1
-<span>0x1000037e0</span>   <b>cmp</b>   w0, <mark>#2</mark>
-<span>0x1000037e4</span>   <b>b.ge</b>  <mark>0x100003800</mark>
-<span>0x1000037e8</span>   <b>adrp</b>  x0, <mark>0x100007000</mark>
-<span>0x1000037ec</span>   <b>add</b>   x0, x0, <mark>#0x28</mark>
-<span>0x1000037f0</span>   <b>bl</b>    <strong>_puts</strong>
-<span>0x1000037f4</span>   <b>mov</b>   w0, <mark>#0</mark>
-<span>0x1000037f8</span>   <b>b</b>     <mark>0x100003830</mark>
-<span>0x1000037fc</span>   <b>nop</b>
-<span>0x100003800</span>   <b>bl</b>    <strong>_parse_args</strong></pre></article>
-<article><h3>Decompiled C</h3><pre><strong>int</strong> <u>main</u>(<strong>int</strong> argc, <strong>char</strong> **argv)
-{
-    <b>if</b> (argc &lt; <mark>2</mark>) {
-        <u>puts</u>(<mark>"usage: sample &lt;file&gt;"</mark>);
-        <b>return</b> <mark>0</mark>;
-    }
+<div class="hero">
+<pre id="scene" aria-hidden="true"></pre>
+<h1>Mirage</h1>
+<p>Read compiled programs as C.</p>
+<a class="button" href="Mirage-macOS.zip" download>Download for Mac</a>
+<small>Apple silicon. On Windows, build it from source.</small>
+</div>
 
-    <strong>struct</strong> args a = <u>parse_args</u>(argc, argv);
-    <strong>void</strong> *buf = <u>load_file</u>(a.path, &amp;a.size);
-    <strong>int</strong> rc = <u>analyze_buffer</u>(buf, a.size);
-    <u>print_result</u>(rc);
-    <u>cleanup</u>(buf);
-    <b>return</b> rc;
-}</pre></article>
-</div><footer>NORMAL　·　Functions <span>10 functions　　Arm64</span></footer>
+<picture>
+<source srcset="app-dark.webp" media="(prefers-color-scheme: dark)">
+<img class="shot" src="app-light.webp" width="2000" height="1267" alt="Mirage with the main function of a small program: assembly on the left, the same function as C on the right, and its variables and references beside them.">
+</picture>
+
+<section>
+<h2>The names and types the author gave</h2>
+<p>Mirage reads DWARF and PDB debug information. Functions, variables, structures and enums get their own names back. Without it, prototypes of common C, POSIX and Windows functions still fill in a lot.</p>
+<div class="pair">
+<div><p>Stripped</p><pre>void sub_1010794(char *param_1, dword param_2)
+{
+  char *pcVar1;
+  
+  pcVar1 = calloc(1, 0x30);
+  if (pcVar1 == NULL) {
+    fwrite(&quot;out of memory\n&quot;, 0xe, 1, stderr);
+    exit(1);
+  }
+  pcVar1 = strncpy(pcVar1, param_1, 0x1f);
+  *(dword *)(pcVar1 + 0x20) = param_2;
+  pcVar1[0x24] = &#x27;\x01&#x27;;
+  pcVar1[0x25] = &#x27;\0&#x27;;
+  pcVar1[0x26] = &#x27;\0&#x27;;
+  pcVar1[0x27] = &#x27;\0&#x27;;
+  return;
+}</pre></div>
+<div><p>With debug information</p><pre>Item *item_new(char *name, int price)
+{
+  Item *dst;
+  
+  dst = calloc(1, 0x30);
+  if (dst == NULL) {
+    fwrite(&quot;out of memory\n&quot;, 0xe, 1, stderr);
+    exit(1);
+  }
+  strncpy(dst-&gt;name, name, 0x1f);
+  dst-&gt;price = price;
+  dst-&gt;count = 1;
+  return dst;
+}</pre></div>
+</div>
+</section>
+
+<section class="graph">
+<div>
+<h2>Graphs you can paste</h2>
+<p>Control flow and call trees are drawn as text. Follow them in the app, or copy one into an issue, a commit or a code comment.</p>
+</div>
+<pre>              ┌───────────────────────────────────────────┐
+              │ 10017e0  PUSH   RBP                       │
+              │ 10017e1  MOV    RBP,RSP                   │
+              │ 10017e4  MOV    RCX,qword ptr [RDI + 0x8] │
+              │ 10017e8  MOV    EAX,0x2                   │
+              │ 10017ed  CMP    RCX,0xf                   │
+              │ 10017f1  JA     0x1001810                 │
+              └────────┬─────────────────────────┬────────┘
+                       │                         │
+                       ▼                         │
+┌────────────────────────────────────────────┐   │
+│ 10017f3  MOV    RAX,qword ptr [RDI]        │   │
+│ 10017f6  MOV    qword ptr [RSI + 0x28],RAX │   │
+│ 10017fa  MOV    qword ptr [RDI],RSI        │   │
+│ 10017fd  ADD    RCX,0x1                    │   │
+│ 1001801  MOV    qword ptr [RDI + 0x8],RCX  │   │
+│ 1001805  MOV    EAX,dword ptr [RSI + 0x20] │   │
+│ 1001808  ADD    dword ptr [0x1003c28],EAX  │   │
+│ 100180e  XOR    EAX,EAX                    │   │
+└───────────────────────────────────┬────────┘   │
+                                    │            │
+                                    │         ╭──╯
+                                    ▼         ▼
+                         ┌─────────────────────┐
+                         │ 1001810  POP    RBP │
+                         │ 1001811  RET        │
+                         └─────────────────────┘</pre>
+</section>
+
+<section>
+<h2>Made for long sessions</h2>
+<dl>
+<dt>One search box</dt><dd>Press ⌘K to find functions, strings, types and commands.</dd>
+<dt>Edits everywhere at once</dt><dd>Rename a function, give a variable a type or import a C header. Every use changes, and everything can be undone.</dd>
+<dt>AI that asks first</dt><dd>Your own Codex, Claude Code or Antigravity account can suggest names, types and comments. Nothing changes until you accept it. Other agents connect over MCP.</dd>
+<dt>Your files stay yours</dt><dd>Programs are read, never run or changed. Your work is saved in a file next to them.</dd>
+</dl>
 </section>
 </main>
-<dialog id="keys"><button aria-label="Close" onclick="this.parentNode.close()">×</button><h2>Keyboard shortcuts</h2><dl>
-<dt>Space ff</dt><dd>Search files</dd><dt>Space rr</dt><dd>Rename function</dd><dt>Space aa</dt><dd>Ask AI</dd><dt>Space fs</dt><dd>Search strings</dd><dt>Space fg</dt><dd>Find instruction</dd><dt>h / l</dt><dd>Functions / instructions</dd><dt>j / k</dt><dd>Next / previous</dd><dt>gg / G</dt><dd>First / last</dd><dt>X</dt><dd>Cross-references</dd><dt>⌘K</dt><dd>Jump or run a command</dd><dt>⌘,</dt><dd>Settings and Vim mode</dd></dl></dialog>
-<dialog id="guide"><button aria-label="Close" onclick="this.parentNode.close()">×</button><h2>User guide</h2>
-<b>Install on Apple silicon</b><p style="font:inherit;margin:8px 0 20px">Extract the archive and move Mirage to Applications. This local build is ad hoc signed and has not been notarized by Apple.</p>
-<b>Inspect a file</b><p style="font:inherit;margin:8px 0 20px">Press ⌘O to open a Mach-O, ELF or PE binary. Select a function, press Tab to change the layout, or X to explore its calls. Edits are saved to a separate SQLite database.</p>
-<b>Review AI suggestions</b><p style="font:inherit;margin:8px 0 0">Install and sign in to the Codex, Antigravity or Claude CLI. Choose the provider and optional model ID in Settings. Ask AI sends your prompt and the selected pseudocode to that provider. Review the proposed comment with ⌘J.</p></dialog>
+<footer><span>Reads PE, ELF and Mach-O for x86, x86-64 and ARM64.</span><a href="guide.html">Getting started</a></footer>
 <script>
-const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d')
-function draw(){
- const w=canvas.clientWidth,h=canvas.clientHeight,r=Math.min(devicePixelRatio,2)
- canvas.width=w*r;canvas.height=h*r;ctx.scale(r,r)
- function point(x,z){
-  const y=.88-.76*x+.66*z+.06*Math.sin(10*x+6*z)+.045*Math.sin(x*21-z*12)+.025*Math.cos(32*x+4*z)
-  return [x*w,h*y]
- }
- for(let i=0;i<91;i++){
-  const z=i/90
-  ctx.beginPath()
-  for(let j=0;j<=120;j++)ctx.lineTo(...point(j/120,z))
-  ctx.lineTo(w,h*2);ctx.lineTo(0,h*2);ctx.closePath()
-  ctx.fillStyle='#061329';ctx.fill()
-  ctx.lineWidth=.85;ctx.strokeStyle='rgba(90,172,255,'+(.45+.35*Math.cos(z*10))+')';ctx.stroke()
-  ctx.beginPath()
-  for(let j=0;j<120;j++){
-   const x=j/120-.12*z+.12
-   ctx.moveTo(...point(x,z));ctx.lineTo(...point(x-.12/90,z+1/90))
+// The same scene as on the start page of the app, see crates/mirage-app/src/art.rs.
+const RIDGE = [[.06, .60], [.31, .14], [.50, .42], [.69, .14], [.94, .60]]
+const COLUMNS = 72, ABOVE = 13, BELOW = 9, PEAK = .46
+const ridge = x => {
+  for (let n = 0; n < 4; n++) {
+    const [x0, y0] = RIDGE[n], [x1, y1] = RIDGE[n + 1]
+    if (x >= x0 && x <= x1) return .6 - (y0 + (y1 - y0) * (x - x0) / (x1 - x0))
   }
-  ctx.strokeStyle='#4e99ff88';ctx.stroke()
- }
 }
-draw();addEventListener('resize',draw)
+const digits = Array.from({ length: COLUMNS * ABOVE }, () => (Math.random() * 16 | 0).toString(16))
+const lit = x => x < .31 || (x >= .5 && x < .69)
+function scene(time) {
+  const rows = []
+  for (let row = 0; row < ABOVE; row++) {
+    const height = PEAK * (ABOVE - row) / ABOVE - .012
+    rows.push(Array.from({ length: COLUMNS }, (_, column) => {
+      const x = (column + .5) / COLUMNS, top = ridge(x)
+      if (!(top > height)) return ' '
+      const edge = (top - height) / PEAK < .1
+      return lit(x) ? edge ? '░' : digits[row * COLUMNS + column] : edge ? '▓' : '█'
+    }).join(''))
+  }
+  rows.push('─'.repeat(COLUMNS))
+  for (let row = 0; row < BELOW; row++) {
+    const fade = (row + 1) / BELOW, height = PEAK * (row + .6) / BELOW
+    const wave = Math.sin(time * 1.7 + row * 1.9) + .5 * Math.sin(time * 2.9 - row)
+    const drift = wave * (.006 + .028 * fade)
+    rows.push(Array.from({ length: COLUMNS }, (_, column) => {
+      const x = (column + .5) / COLUMNS - drift
+      if (!(ridge(x) > height) || (column * 5 + row * 3) % 8 / 8 < fade - .35) return ' '
+      return lit(x) ? fade < .4 ? '░' : '·' : fade < .4 ? '▒' : '░'
+    }).join(''))
+  }
+  return rows.join('\n')
+}
+const target = document.querySelector('#scene')
+target.textContent = scene(0)
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+  setInterval(() => { if (!document.hidden) target.textContent = scene(performance.now() / 1000) }, 90)
 </script>
 </html>

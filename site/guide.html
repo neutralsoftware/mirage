@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started with Mirage</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<style>
+main { max-width: 720px; padding: 32px 0 72px }
+h1 { font: 400 40px/1.2 "Geist Pixel", monospace; letter-spacing: 0; margin-bottom: 20px }
+h2 { font-size: 23px; margin: 52px 0 12px }
+p, li { color: var(--ink) }
+p, ol, pre, table { margin: 0 0 16px }
+ol { padding-left: 1.4em } li { margin-bottom: 8px }
+code { font-size: .9em } kbd { font: inherit; font-weight: 600 }
+table { border-collapse: collapse; width: 100% }
+th { text-align: left; font-weight: 400; color: var(--soft) }
+th, td { padding: 9px 24px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top }
+</style>
+<header>
+<a class="brand" href="index.html"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M6 60 31 14 50 42 69 14 94 60ZM12.2 64.5H94.8L90.5 71.5H16.5ZM11 76.5H44.7L41.1 81.2H13.9ZM45.3 76.5H79L76.1 81.2H48.9ZM26.6 84H50L46.9 88H29ZM62 84H85.4L83 88H65.1ZM20.7 91.5H33.8L31.7 94.2H22.3ZM57.2 91.5H70.3L68.7 94.2H59.3ZM31.8 97.5H36.7L35.4 99.2H32.9ZM69.3 97.5H74.2L73.1 99.2H70.6Z"/></svg> Mirage</a>
+<a href="guide.html">Guide</a>
+<a href="Mirage-macOS.zip" download>Download</a>
+</header>
+<main>
+<h1>Getting started with Mirage</h1>
+<p>Mirage shows you what a compiled program does. It reads Windows, Linux and macOS programs, turns machine code back into C and lets you name and annotate what you find. It never runs the program.</p>
+<h2>Open a program</h2>
+<p>Drop a file on the window, press <kbd>⌘O</kbd>, or paste a path into the search field. No file at hand? Choose <strong>Try the sample</strong>.</p>
+<p>Your names, types and comments are saved as you make them, in a <code>.mirage.sqlite</code> file next to the program. The program itself is never changed. Everything you opened before is on the start page.</p>
+<h2>Find your way</h2>
+<p><code>main</code> opens first when Mirage can find it. These three keys take you almost everywhere:</p>
+<table><tr><th>Key</th><th>What it does</th></tr>
+<tr><td><kbd>⌘K</kbd></td><td>Search functions, strings, types and commands</td></tr>
+<tr><td>Enter</td><td>Follow what is under the cursor</td></tr>
+<tr><td>Esc</td><td>Go back</td></tr></table>
+<p>The list on the left holds every function. The letter in front tells where its name comes from: D is debug information, S the symbol table, I an import and E an export. A dot (●) marks names you gave. Functions without a name are called <code>sub_</code> and their address, with a hint such as a string they use.</p>
+<p>Assembly and C are side by side. Select a line in one and the other shows what belongs to it. Click a name to highlight every use of it, and double-click to go there.</p>
+<h2>Read a stripped program</h2>
+<p>Without names, start from what the program cannot hide:</p>
+<ol><li>Open Strings with <kbd>⌘6</kbd> and look for a message you have seen the program print.</li><li>Press X to list the code that uses it, then Enter to go there.</li><li>Or open Imports with <kbd>⌘7</kbd>. Whatever calls <code>CreateFileW</code> or <code>recv</code> is a good place to look.</li><li>Rename what you understand with N. The new name shows up everywhere at once, so the next function is easier to read.</li></ol>
+<p>Mirage knows the prototypes of common C, POSIX and Windows functions, so their arguments have the right types. It also finds out which arguments a <code>printf</code> takes from its format string.</p>
+<h2>Use debug information</h2>
+<p>DWARF and PDB files give you the original names of functions, variables, structures and enums. Mirage reads them when they are inside the program or next to it, such as <code>app.pdb</code> or <code>app.dSYM</code>. For a file somewhere else, choose <strong>Load debug symbols</strong> from <kbd>⌘K</kbd>.</p>
+<h2>Give things names and types</h2>
+<table><tr><th>Key</th><th>What it does</th></tr>
+<tr><td>N</td><td>Rename a function, variable or global</td></tr>
+<tr><td>Y</td><td>Set the type of a variable, or the signature of a function</td></tr>
+<tr><td>;</td><td>Comment on a line</td></tr>
+<tr><td><kbd>⌘D</kbd></td><td>Bookmark an address</td></tr>
+<tr><td><kbd>⌘Z</kbd></td><td>Undo</td></tr></table>
+<p>With Vim keys on, press T instead of Y.</p>
+<p>Types are written in C. Open Types with <kbd>⌘0</kbd> and choose <strong>Declare</strong> to write one, or <strong>Import header</strong> to read a whole file:</p>
+<pre>struct Packet {
+    uint16_t kind;
+    uint16_t length;
+    uint8_t  data[64];
+};</pre>
+<p>Then select a variable, press Y and enter <code>struct Packet *</code>. Offsets such as <code>*(param_1 + 2)</code> turn into <code>packet-&gt;length</code>.</p>
+<h2>See the shape of a function</h2>
+<p><kbd>⌘3</kbd> draws the function as a graph. Green lines are taken jumps, red lines are the way on when a condition is false. Scroll to move around. <strong>Copy as text</strong> gives you a drawing that fits in a comment or an issue.</p>
+<p><kbd>⌘4</kbd> draws who calls whom, in both directions. <kbd>⌘5</kbd> shows the bytes.</p>
+<h2>Ask AI</h2>
+<p>Press A in a function to ask about it. Mirage uses the Codex, Claude Code or Antigravity command line tool that you have installed and signed in to. Choose one in the settings.</p>
+<p>Only the C code of that function and your question are sent, and only when you press Enter. Answers never change your project on their own. Suggested names, types and comments wait under Proposals until you accept them.</p>
+<p>Other AI tools can connect too, with the <code>mirage-mcp</code> server that comes with Mirage:</p>
+<pre>mirage-mcp --binary path/to/program</pre>
+<h2>Take your work with you</h2>
+<p><strong>Export all C code</strong> with <kbd>⌘E</kbd> writes one file with every type and function. For a single function, use <strong>Copy C code</strong>, <strong>Copy assembly</strong> or <strong>Copy graph as text</strong> from <kbd>⌘K</kbd>.</p>
+<h2>Make it yours</h2>
+<p><kbd>⌘,</kbd> opens the settings: light or dark, code size, instruction bytes and Vim keys. Press ? to see every shortcut.</p>
+</main>
+</html>

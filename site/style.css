@@ -1,0 +1,30 @@
+@font-face { font-family: Geist; src: url(fonts/Geist-Regular.ttf); font-weight: 400; font-display: swap }
+@font-face { font-family: Geist; src: url(fonts/Geist-SemiBold.ttf); font-weight: 600; font-display: swap }
+@font-face { font-family: "Geist Mono"; src: url(fonts/GeistMono-Regular.ttf); font-display: swap }
+@font-face { font-family: "Geist Pixel"; src: url(fonts/GeistPixel-Square.ttf); font-display: swap }
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#e9e6f0, #101013);
+  --panel: light-dark(#fbfafc, #17161a);
+  --ink: light-dark(#141317, #eae6f2);
+  --soft: light-dark(#5b5766, #a39eae);
+  --line: light-dark(#d3cedd, #2a2831);
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--page); color: var(--ink); font: 17px/1.55 Geist, sans-serif }
+main, header, footer { width: min(1120px, 100% - 40px); margin-inline: auto }
+a { color: inherit; text-underline-offset: .2em }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px }
+header { display: flex; align-items: center; gap: 28px; height: 76px }
+header a { text-decoration: none; color: var(--soft) }
+header a:hover { color: var(--ink) }
+.brand { display: flex; align-items: center; gap: 10px; margin-right: auto; color: var(--ink); font-weight: 600 }
+.brand svg { width: 30px; height: 30px; fill: currentColor }
+h1, h2 { font-weight: 600; line-height: 1.15; letter-spacing: -.02em; text-wrap: balance; margin: 0 }
+h2 { font-size: 28px }
+p { margin: 0; color: var(--soft); max-width: 62ch; text-wrap: pretty }
+pre, code { font-family: "Geist Mono", monospace }
+pre { margin: 0; overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; font-size: 13px; line-height: 1.5 }
+.button { display: inline-block; background: var(--ink); color: var(--page); text-decoration: none; padding: 11px 22px; border-radius: 99px }
+.button:hover { opacity: .86 }
+footer { display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 32px 0 48px; color: var(--soft); font-size: 14px }
