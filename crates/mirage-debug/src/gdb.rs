@@ -29,6 +29,9 @@ pub struct Client {
     has_actions: bool,
     is_apple: bool,
     server: Option<Child>,
+    /// A process of this computer that was running already.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    attached: Option<u32>,
     /// What the program and the server print.
     output: Receiver<String>,
     /// Raised when the program stopped, and passed on when it continues.
@@ -113,7 +116,12 @@ const TRAP: u8 = 5;
 const STOP: u8 = 17;
 
 impl Client {
-    pub fn new(stream: TcpStream, mut server: Option<Child>, program: &Program) -> Result<Self> {
+    pub fn new(
+        stream: TcpStream,
+        mut server: Option<Child>,
+        attached: Option<u32>,
+        program: &Program,
+    ) -> Result<Self> {
         let (sender, output) = mpsc::channel();
         if let Some(server) = &mut server {
             forward(server.stdout.take(), &sender);
@@ -127,6 +135,7 @@ impl Client {
             has_actions: false,
             is_apple: false,
             server,
+            attached,
             output,
             signal: None,
             current: 0,
@@ -494,6 +503,17 @@ impl Backend for Client {
 
     fn interrupt(&mut self) -> Result<()> {
         self.interrupted = true;
+        // gdbserver interrupts the group of a process, which is the wrong one when another program
+        // has started it.
+        #[cfg(target_os = "linux")]
+        if let Some(process) = self.attached {
+            let kill = std::process::Command::new("kill")
+                .args(["-INT", &process.to_string()])
+                .status();
+            if kill.is_ok_and(|status| status.success()) {
+                return Ok(());
+            }
+        }
         self.wire.interrupt()
     }
 
@@ -505,6 +525,10 @@ impl Backend for Client {
             Some(packet) => Ok(self.stop(&packet)),
             None => Ok(None),
         }
+    }
+
+    fn last_output(&mut self) -> Vec<String> {
+        crate::drain(&self.output)
     }
 
     fn modules(&mut self) -> Vec<Module> {

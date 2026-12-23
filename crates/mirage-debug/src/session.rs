@@ -55,11 +55,12 @@ enum Order {
     Finish { kill: bool },
 }
 
-/// A program that is being debugged. Dropping this ends the program if it was started by us.
+/// A program that is being debugged. Dropping this ends the program if the session started it.
 pub struct Session {
     orders: Sender<Order>,
     events: Receiver<Event>,
     cancelled: Arc<AtomicBool>,
+    is_ours: bool,
 }
 
 impl Session {
@@ -76,6 +77,7 @@ impl Session {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let program = Program::from(info);
+        let is_ours = matches!(start, Start::Launch { .. });
         std::thread::spawn(move || {
             let is_cancelled = || stop.load(Ordering::Relaxed);
             let how = launch::open(&program, &start, &is_cancelled).and_then(|backend| {
@@ -89,7 +91,18 @@ impl Session {
             orders,
             events,
             cancelled,
+            is_ours,
         }
+    }
+
+    /// Whether the session has started the program, and so ends it.
+    pub fn is_ours(&self) -> bool {
+        self.is_ours
+    }
+
+    /// Ends the program, or leaves it alone if it was running before.
+    pub fn stop(&self) {
+        self.finish(self.is_ours);
     }
 
     pub fn next(&self) -> Option<Event> {
@@ -159,7 +172,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.finish(true);
+        self.stop();
     }
 }
 
@@ -295,9 +308,9 @@ impl Worker {
                 true => match self.inbox.try_recv() {
                     Ok(order) => Some(order),
                     Err(TryRecvError::Empty) => None,
-                    Err(TryRecvError::Disconnected) => Some(Order::Finish { kill: true }),
+                    Err(TryRecvError::Disconnected) => Some(Order::Finish { kill: is_new }),
                 },
-                false => Some(self.inbox.recv().unwrap_or(Order::Finish { kill: true })),
+                false => Some(self.inbox.recv().unwrap_or(Order::Finish { kill: is_new })),
             };
             if let Some(Order::Finish { kill }) = order {
                 self.finish(kill);
@@ -306,10 +319,15 @@ impl Worker {
                     false => "The program goes on without the debugger".into(),
                 });
             }
-            if let Some(order) = order
-                && let Err(problem) = self.obey(order)
-            {
-                self.say(Event::Refused(problem));
+            if let Some(order) = order {
+                let was_running = self.is_running;
+                if let Err(problem) = self.obey(order) {
+                    self.say(Event::Refused(problem));
+                    // It may have been announced as running already.
+                    if !was_running && !self.is_running {
+                        self.report(Reason::Paused)?;
+                    }
+                }
             }
             if self.is_running
                 && let Some(seen) = self.backend.wait()?
@@ -545,7 +563,12 @@ impl Worker {
                 self.say(Event::Output(text));
                 return Ok(None);
             }
-            Seen::Exited(how) => return Ok(Some(how)),
+            Seen::Exited(how) => {
+                for text in self.backend.last_output() {
+                    self.say(Event::Output(text));
+                }
+                return Ok(Some(how));
+            }
             Seen::Stopped { thread, cause } => (thread, cause),
         };
         self.is_running = false;

@@ -193,6 +193,9 @@ impl Process {
                 if unsafe { DebugActiveProcess(*process) } == 0 {
                     return Err(problem("Windows does not allow to attach to this program"));
                 }
+                // SAFETY: only changes a setting of this thread. A program that ran before should
+                // outlive Mirage.
+                unsafe { DebugSetProcessKillOnExit(0) };
                 this.id = *process;
             }
             Start::Connect { .. } => return Err("This needs a debug server".into()),
@@ -735,6 +738,10 @@ impl Backend for Process {
 
     fn wait(&mut self) -> Result<Option<Seen>> {
         self.wait_for(20)
+    }
+
+    fn last_output(&mut self) -> Vec<String> {
+        crate::drain(&self.output)
     }
 
     fn modules(&mut self) -> Vec<Module> {

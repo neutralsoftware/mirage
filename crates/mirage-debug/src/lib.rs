@@ -17,8 +17,8 @@ mod unwind;
 mod windows;
 
 pub use code::ProgramCode;
-pub use launch::{Start, attachable, split_arguments};
-pub use session::{Code, Event, Session};
+pub use launch::{Start, attachable, can_run, split_arguments};
+pub use session::{Code, Event, Reader, Session};
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
 
@@ -125,6 +125,8 @@ pub trait Backend {
     fn interrupt(&mut self) -> Result<()>;
     /// What happened, or `None` when nothing did for a moment.
     fn wait(&mut self) -> Result<Option<Seen>>;
+    /// What a program that has ended wrote just before.
+    fn last_output(&mut self) -> Vec<String>;
     fn modules(&mut self) -> Vec<Module> {
         Vec::new()
     }
@@ -132,4 +134,10 @@ pub trait Backend {
     fn slide(&mut self, program: &launch::Program) -> u64;
     /// Ends the program, or lets it go on without a debugger.
     fn finish(&mut self, kill: bool);
+}
+
+/// Pipes may lag a little behind the end of a program.
+fn drain(output: &std::sync::mpsc::Receiver<String>) -> Vec<String> {
+    let patience = std::time::Duration::from_millis(300);
+    std::iter::from_fn(|| output.recv_timeout(patience).ok()).collect()
 }

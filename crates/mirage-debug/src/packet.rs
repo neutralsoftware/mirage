@@ -164,7 +164,9 @@ impl Wire {
 pub fn from_hex(text: &str) -> Vec<u8> {
     let digit = |b: u8| (b as char).to_digit(16);
     text.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map_while(|pair| Some((digit(pair[0])? << 4 | digit(pair[1])?) as u8))
         .collect()
 }

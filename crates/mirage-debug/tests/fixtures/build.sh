@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds count.c for boards without an operating system. Needs zig and LLVM's objcopy.
+# Builds count.c for boards without an operating system, and native.c for systems. Needs zig and LLVM's objcopy.
 set -e
 cd "$(dirname "$0")"
 objcopy="${OBJCOPY:-$(command -v llvm-objcopy || echo /opt/homebrew/opt/llvm/bin/llvm-objcopy)}"
@@ -36,3 +36,11 @@ build mips mips-freestanding-eabi 0x80100000 0x80110000 -mno-abicalls -fno-pic -
 build cortex thumb-freestanding-eabi 0 0x20000000 -mcpu=cortex_m3
 build arm arm-freestanding-eabi 0x40010000 0x40020000 -mcpu=cortex_a15
 rm "$script"
+
+flags="-g -O1 -fno-sanitize=undefined"
+zig cc -target x86_64-linux-musl $flags -fPIE -pie -o native native.c
+"$objcopy" --strip-debug native
+for pair in x86_64:native.exe x86:native32.exe; do
+    zig cc -target "${pair%%:*}-windows-gnu" $flags -Wl,--dynamicbase -o "${pair#*:}" native.c
+done
+rm -f ./*.pdb ./*.lib

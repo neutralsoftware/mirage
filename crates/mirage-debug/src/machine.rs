@@ -198,7 +198,7 @@ pub fn usual_slots(arch: ArchKind, pointer: u8) -> Vec<Slot> {
 }
 
 fn group(name: &str, bits: u16, declared: Option<&str>) -> Group {
-    const SYSTEM: [&str; 30] = [
+    const SYSTEM: [&str; 32] = [
         "eflags",
         "rflags",
         "cs",
@@ -229,6 +229,8 @@ fn group(name: &str, bits: u16, declared: Option<&str>) -> Group {
         "vbr",
         "wim",
         "tbr",
+        "tpidr",
+        "tpidr2",
     ];
     if SYSTEM.contains(&name) {
         return Group::System;
@@ -238,7 +240,8 @@ fn group(name: &str, bits: u16, declared: Option<&str>) -> Group {
         // LLDB's names for sets of registers.
         Some(text) if text.contains("Floating") || text.contains("Vector") => return Group::Vector,
         Some(text) if text.contains("Exception") => return Group::System,
-        Some("system") => return Group::System,
+        // The last two are what QEMU calls registers of coprocessors and of the system.
+        Some("system" | "cp_regs" | "csr") => return Group::System,
         _ => {}
     }
     let digits = name.trim_start_matches(char::is_alphabetic);

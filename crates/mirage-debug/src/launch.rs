@@ -75,7 +75,11 @@ pub fn split_arguments(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether this computer can run the program, and why not.
+/// Whether this computer can run a program, and why not.
+pub fn can_run(info: &BinaryInfo) -> Result<()> {
+    check(&Program::from(info))
+}
+
 fn check(program: &Program) -> Result<()> {
     let (system, suits) = match program.format {
         BinaryFormat::MachO32 | BinaryFormat::MachO64 => ("macOS", cfg!(target_os = "macos")),
@@ -118,7 +122,7 @@ pub fn open(
         for _ in 0..12 {
             for place in &places {
                 match TcpStream::connect_timeout(place, Duration::from_secs(8)) {
-                    Ok(stream) => return Ok(Box::new(Client::new(stream, None, program)?)),
+                    Ok(stream) => return Ok(Box::new(Client::new(stream, None, None, program)?)),
                     Err(err) => problem = err.to_string(),
                 }
             }
@@ -135,7 +139,16 @@ pub fn open(
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let (stream, child) = crate::server::start(program, start, cancelled)?;
-        Ok(Box::new(Client::new(stream, Some(child), program)?))
+        let attached = match start {
+            Start::Attach { process } => Some(*process),
+            _ => None,
+        };
+        Ok(Box::new(Client::new(
+            stream,
+            Some(child),
+            attached,
+            program,
+        )?))
     }
 }
 
@@ -144,24 +157,27 @@ pub fn attachable(path: &Path) -> Vec<u32> {
     let path = path.canonicalize().unwrap_or(path.to_path_buf());
     #[cfg(windows)]
     return crate::launch::windows_processes(&path);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
-        let Ok(output) = std::process::Command::new("ps")
+        let processes = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        processes
+            .filter(|p| std::fs::read_link(p.path().join("exe")).is_ok_and(|file| file == path))
+            .filter_map(|process| process.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let output = std::process::Command::new("ps")
             .args(["-axo", "pid=,comm="])
-            .output()
-        else {
+            .output();
+        let Ok(output) = output else {
             return Vec::new();
         };
-        let list = String::from_utf8_lossy(&output.stdout).into_owned();
+        let list = String::from_utf8_lossy(&output.stdout);
         list.lines()
-            .filter_map(|line| {
-                let (process, name) = line.trim().split_once(' ')?;
-                let process: u32 = process.parse().ok()?;
-                // Linux cuts names short, but knows the file.
-                let file = std::fs::read_link(format!("/proc/{process}/exe"));
-                let file = file.unwrap_or_else(|_| PathBuf::from(name.trim()));
-                (file == path).then_some(process)
-            })
+            .filter_map(|line| line.trim().split_once(' '))
+            .filter(|(_, file)| Path::new(file.trim()) == path)
+            .filter_map(|(process, _)| process.parse().ok())
             .collect()
     }
 }

@@ -351,7 +351,9 @@ impl WindowsTable {
         let functions = table
             .data()
             .ok()?
-            .chunks_exact(12)
+            .as_chunks::<12>()
+            .0
+            .iter()
             .map(|entry| [word(entry), word(&entry[4..]), word(&entry[8..])])
             .take_while(|entry| entry[0] != 0)
             .collect();
@@ -401,7 +403,7 @@ impl WindowsTable {
             let head = self.bytes(info, 4)?;
             let (is_chained, count) = (head[0] >> 3 & 4 != 0, usize::from(head[2]));
             let (frame, frame_offset) = (head[3] & 15, u64::from(head[3] >> 4) * 16);
-            let codes = self.bytes(info + 4, (count + 1) / 2 * 4 + 12);
+            let codes = self.bytes(info + 4, count.div_ceil(2) * 4 + 12);
             let codes = codes.or_else(|| self.bytes(info + 4, count * 2))?;
             let half = |n: usize| {
                 let bytes = codes.get(n * 2..n * 2 + 2)?;
