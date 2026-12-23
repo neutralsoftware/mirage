@@ -6,6 +6,7 @@
 //! `Proposed` entries to `mirage-core`'s `EditLog` without silently mutating
 //! accepted project state.
 
+pub mod cli;
 pub mod protocol;
 pub mod server;
 pub mod tools;

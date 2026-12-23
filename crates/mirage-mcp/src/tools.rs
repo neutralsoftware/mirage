@@ -11,7 +11,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "filter": { "type": "string", "description": "Optional case-insensitive substring filter on name or hex address." },
                     "offset": { "type": "integer", "minimum": 0, "description": "Optional start index for pagination." },
-                    "limit": { "type": "integer", "minimum": 1, "description": "Optional maximum number of functions to return." }
+                    "limit": { "type": "integer", "minimum": 1, "default": 500, "description": "Maximum number of functions to return. The result says how many there are in total." }
                 },
                 "additionalProperties": false
             }
@@ -22,7 +22,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Target address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Target address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 128 },
                     "unbounded": { "type": "boolean", "default": false, "description": "If true, continue linear disassembly past RET + padding." }
                 },
@@ -36,7 +36,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Function address (integer, decimal string, or 0x-prefixed hex string)." }
+                    "addr": { "description": "Function address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." }
                 },
                 "required": ["addr"],
                 "additionalProperties": false
@@ -59,7 +59,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Function address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Function address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 128 }
                 },
                 "required": ["addr"],
@@ -72,7 +72,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Function address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Function address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "name": { "type": "string", "minLength": 1 },
                     "rationale": { "type": "string" }
                 },
@@ -86,7 +86,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Target address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Target address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "text": { "type": "string", "minLength": 1 },
                     "rationale": { "type": "string" }
                 },
@@ -100,7 +100,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Function address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Function address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "slot": { "type": "string", "minLength": 1, "description": "Parameter/local slot identifier (e.g., param_2, local_18)." },
                     "type_str": { "type": "string", "minLength": 1, "description": "Candidate C type string (e.g., va_list, FILE *)." },
                     "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
@@ -121,12 +121,25 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "read_bytes",
+            "description": "Read the program's bytes at addr as a hex dump, for tables, keys and other data.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "addr": { "description": "Address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
+                    "length": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 64 }
+                },
+                "required": ["addr"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "get_xrefs",
             "description": "List what refers to an address (code, data or string) and what the function there refers to.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." }
+                    "addr": { "description": "Address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." }
                 },
                 "required": ["addr"],
                 "additionalProperties": false
@@ -180,7 +193,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." }
+                    "addr": { "description": "Address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." }
                 },
                 "required": ["addr"],
                 "additionalProperties": false
@@ -192,7 +205,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "depth": { "type": "integer", "minimum": 1, "maximum": 16, "default": 4 },
                     "callers": { "type": "boolean", "default": false, "description": "Show callers instead." }
                 },
@@ -206,7 +219,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "signature": { "type": "string", "minLength": 1, "description": "For example: int parse(const char *text, size_t length)" },
                     "rationale": { "type": "string" }
                 },
@@ -220,7 +233,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "addr": { "description": "Address (integer, decimal string, or 0x-prefixed hex string)." },
+                    "addr": { "description": "Address (integer, decimal string, 0x-prefixed hex string, or the name of a function)." },
                     "slot": { "type": "string", "minLength": 1, "description": "The slot get_decompile lists for the variable." },
                     "name": { "type": "string", "minLength": 1 },
                     "rationale": { "type": "string" }

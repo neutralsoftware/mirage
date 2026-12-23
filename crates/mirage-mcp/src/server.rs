@@ -14,6 +14,8 @@ use crate::protocol::{
 };
 use crate::tools::tool_definitions;
 
+/// Whole programs do not fit in anyone's context.
+const DEFAULT_FUNCTION_LIMIT: usize = 500;
 const DEFAULT_DISASM_LIMIT: usize = 128;
 const MAX_DISASM_LIMIT: usize = 4096;
 
@@ -125,10 +127,11 @@ impl McpServer {
                 "tools/call requires string field 'name'",
             );
         };
-        let args = params_obj
+        let mut args = params_obj
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        self.resolve_name(&mut args);
 
         let result = match name {
             "list_functions" => self.tool_list_functions(&args),
@@ -137,6 +140,7 @@ impl McpServer {
             "get_call_graph" => self.tool_get_call_graph(&args),
             "get_type_heuristics" => self.tool_get_type_heuristics(&args),
             "get_binary_info" => self.tool_binary_info(),
+            "read_bytes" => self.tool_read_bytes(&args),
             "get_xrefs" => self.tool_xrefs(&args),
             "list_strings" => self.tool_strings(&args),
             "list_imports" => self.tool_imports(&args),
@@ -178,6 +182,56 @@ impl McpServer {
         }
     }
 
+    /// Agents often use a function's name where its address belongs.
+    fn resolve_name(&self, args: &mut Value) {
+        let Some(addr) = args.get_mut("addr") else {
+            return;
+        };
+        let Some(name) = addr.as_str().map(|text| text.trim().to_string()) else {
+            return;
+        };
+        if parse_address(addr).is_ok() {
+            return;
+        }
+        let renames = self
+            .require_binary_hash()
+            .ok()
+            .and_then(|hash| self.lock_db().annotations(&hash).ok())
+            .map(|annotations| annotations.renames)
+            .unwrap_or_default();
+        let renamed = renames.iter().find(|(_, new)| **new == name);
+        let found = renamed.map(|(&address, _)| address).or_else(|| {
+            let functions = self.engine.functions().ok()?;
+            functions.iter().find(|f| f.name == name).map(|f| f.address)
+        });
+        if let Some(address) = found {
+            *addr = json!(address);
+        }
+    }
+
+    fn tool_read_bytes(&self, args: &Value) -> ToolResult {
+        let addr = required_addr(args, "addr")?;
+        let length = args.get("length").and_then(Value::as_u64).unwrap_or(64);
+        let bytes = self
+            .engine
+            .read_bytes(addr, length.clamp(1, 4096) as usize)
+            .map_err(internal)?;
+        let rows: Vec<String> = bytes
+            .chunks(16)
+            .enumerate()
+            .map(|(n, row)| {
+                let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+                let text = row.iter().map(|&b| match b {
+                    0x20..0x7f => b as char,
+                    _ => '.',
+                });
+                let text: String = text.collect();
+                format!("{:#x}  {:<47}  {text}", addr + n as u64 * 16, hex.join(" "))
+            })
+            .collect();
+        Ok(json!({ "address": addr, "count": bytes.len(), "rows": rows }))
+    }
+
     fn require_binary_hash(&self) -> Result<String, (i64, String)> {
         self.engine
             .binary_info()
@@ -201,7 +255,7 @@ impl McpServer {
         let limit = args
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|n| n as usize);
+            .map_or(DEFAULT_FUNCTION_LIMIT, |n| n as usize);
 
         let funcs = self.engine.functions().map_err(internal)?;
         let annotations = self.lock_db().annotations(&binary_hash).map_err(internal)?;
@@ -239,9 +293,7 @@ impl McpServer {
             rows.clear();
         } else {
             rows = rows.split_off(offset);
-            if let Some(lim) = limit {
-                rows.truncate(lim);
-            }
+            rows.truncate(limit);
         }
 
         Ok(json!({
