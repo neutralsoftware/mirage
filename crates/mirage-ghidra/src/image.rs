@@ -507,6 +507,16 @@ impl Image {
             .unwrap_or(&[])
     }
 
+    /// Where the byte at an address is in `bytes`, unless it only exists in memory.
+    pub fn offset(&self, address: Address) -> Option<usize> {
+        let mapping = self
+            .mappings
+            .iter()
+            .find(|m| m.address.contains(&address))?;
+        let at = mapping.file.start + usize::try_from(address - mapping.address.start).ok()?;
+        (at < mapping.file.end.min(self.bytes.len())).then_some(at)
+    }
+
     fn describe(
         path: &Path,
         binary_hash: String,

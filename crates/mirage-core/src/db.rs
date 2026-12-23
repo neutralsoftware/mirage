@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::error::{CoreError, CoreResult};
+use crate::pattern::Pattern;
 use crate::program::LoadOptions;
 use crate::types::Address;
 
@@ -77,6 +78,8 @@ pub enum EditKind {
     /// C declarations added to the program. The slot is a title, the address is 0.
     TypeHeader,
     Bookmark,
+    /// Other bytes, as `Pattern` reads them.
+    Patch,
 }
 
 impl EditKind {
@@ -89,6 +92,7 @@ impl EditKind {
             Self::LocalRename => "LocalRename",
             Self::TypeHeader => "TypeHeader",
             Self::Bookmark => "Bookmark",
+            Self::Patch => "Patch",
         }
     }
 
@@ -101,6 +105,7 @@ impl EditKind {
             "LocalRename" => Ok(Self::LocalRename),
             "TypeHeader" => Ok(Self::TypeHeader),
             "Bookmark" => Ok(Self::Bookmark),
+            "Patch" => Ok(Self::Patch),
             other => Err(CoreError::LoadFailed(format!("unknown edit kind: {other}"))),
         }
     }
@@ -154,6 +159,34 @@ pub struct ProjectAnnotations {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub bookmarks: BTreeMap<Address, String>,
+    /// Changed bytes. Where two of these overlap, the later one counts.
+    #[serde(default)]
+    pub patches: Vec<(Address, Vec<u8>)>,
+}
+
+impl ProjectAnnotations {
+    /// Puts the changed bytes over what was read from an address.
+    pub fn patch(&self, address: Address, bytes: &mut [u8]) {
+        apply_patches(&self.patches, address, bytes);
+    }
+
+    pub fn is_patched(&self, range: std::ops::Range<Address>) -> bool {
+        self.patches
+            .iter()
+            .any(|(start, bytes)| *start < range.end && start + bytes.len() as u64 > range.start)
+    }
+}
+
+/// Puts changed bytes over what was read from an address.
+pub fn apply_patches(patches: &[(Address, Vec<u8>)], address: Address, bytes: &mut [u8]) {
+    for (start, changed) in patches {
+        for (n, byte) in changed.iter().enumerate() {
+            let at = (start + n as u64).wrapping_sub(address);
+            if let Some(slot) = usize::try_from(at).ok().and_then(|at| bytes.get_mut(at)) {
+                *slot = *byte;
+            }
+        }
+    }
 }
 
 /// SQLite-backed project database with an append-only transactional `EditLog`.
@@ -633,7 +666,7 @@ impl ProjectDb {
             SELECT address, kind, slot, value
             FROM annotations
             WHERE binary_hash = ?1
-            ORDER BY address ASC, kind ASC, slot ASC
+            ORDER BY updated_by_edit_id ASC, address ASC, kind ASC, slot ASC
             ",
         )?;
         let rows = stmt.query_map(params![binary_hash], |row| {
@@ -671,6 +704,11 @@ impl ProjectDb {
                 }
                 EditKind::Bookmark => {
                     result.bookmarks.insert(addr, value);
+                }
+                EditKind::Patch => {
+                    if let Some(bytes) = Pattern::parse(&value).and_then(|p| p.exact()) {
+                        result.patches.push((addr, bytes));
+                    }
                 }
             }
         }

@@ -117,7 +117,7 @@ pub struct Backend {
 
 /// The file as memory looks once the program runs: with relocated pointers. The decompiler sees
 /// through tables of addresses that way.
-fn settled(image: &Image) -> Vec<u8> {
+fn settled(image: &Image, patches: &[(Address, Vec<u8>)]) -> Vec<u8> {
     let mut bytes = image.bytes.clone();
     let size = image.pointer_size();
     let place = |address: Address| {
@@ -154,6 +154,13 @@ fn settled(image: &Image) -> Vec<u8> {
                 {
                     put(at, NOTHING, 4);
                 }
+            }
+        }
+    }
+    for (start, changed) in patches {
+        for (address, byte) in (*start..).zip(changed) {
+            if let Some(at) = image.offset(address) {
+                bytes[at] = *byte;
             }
         }
     }
@@ -197,9 +204,9 @@ fn hide_unloaded_sections(bytes: &mut [u8]) {
 }
 
 impl Backend {
-    pub fn new(name: &str, image: &Image) -> CoreResult<Self> {
+    pub fn new(name: &str, image: &Image, patches: &[(Address, Vec<u8>)]) -> CoreResult<Self> {
         let language = image.info.language_id.as_str();
-        let bytes = settled(image);
+        let bytes = settled(image, patches);
         let program = match image.flat {
             Some(base) => Program::from_raw_bytes(bytes, language, base),
             None => Program::from_image_with(name, bytes, Some(language), SymbolLoading::Loader),

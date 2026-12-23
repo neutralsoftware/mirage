@@ -9,14 +9,15 @@ pub mod error;
 pub mod flow;
 pub mod heuristics;
 pub mod libs;
-pub mod program;
+mod pattern;
+mod program;
 pub mod textgraph;
 pub mod types;
 
 pub use ctypes::{CType, DataModel, Field, FuncSig, Param, TypeDef, TypeKind, TypeLibrary};
 pub use db::{
     EditEntry, EditKind, EditSource, EditStatus, NewEdit, ProjectAnnotations, ProjectDb,
-    RecoveredType,
+    RecoveredType, apply_patches,
 };
 pub use engine::AnalysisEngine;
 pub use error::{CoreError, CoreResult};
@@ -25,6 +26,7 @@ pub use heuristics::{
     HeuristicKind, HeuristicReport, InferredOverlay, analyze_function_heuristics,
     infer_calling_convention,
 };
+pub use pattern::{Pattern, hex};
 pub use program::{
     CodeLine, CodeToken, DataSymbol, Decompilation, ExportInfo, ImportInfo, LoadOptions, LocalVar,
     ProcessorInfo, SourceLocation, StringInfo, TextEncoding, TokenKind, Xref, XrefKind, XrefTable,

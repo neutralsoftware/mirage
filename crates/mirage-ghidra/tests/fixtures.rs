@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use mirage_core::{
     AnalysisEngine, ArchKind, BinaryFormat, CoreError, FunctionInfo, FunctionOrigin, LoadOptions,
-    ProjectAnnotations, RecoveredType, XrefKind,
+    Pattern, ProjectAnnotations, RecoveredType, XrefKind,
 };
 use mirage_ghidra::GhidraEngine;
 
@@ -404,4 +404,42 @@ fn signatures_name_the_library_inside_a_stripped_program() {
     }
     assert_contains(&code(&engine, "main"), &["stack_push(", "stack_print("]);
     assert!(load("shop.elf").make_signatures().is_err());
+}
+
+#[test]
+fn patches_change_the_code_and_the_saved_file() {
+    let path = std::env::temp_dir().join(format!("mirage-patch-{}.bin", std::process::id()));
+    std::fs::write(&path, [0xb8, 0x2a, 0, 0, 0, 0xc3]).unwrap();
+    let mut engine = GhidraEngine::new();
+    let options = LoadOptions {
+        processor: Some("x86:LE:64:default:gcc".into()),
+        base: 0x1000,
+        ..LoadOptions::default()
+    };
+    engine.load_with(&path, &options).unwrap();
+    assert!(engine.decompile(0x1000).unwrap().contains("0x2a"));
+
+    // The later of two patches counts where they overlap.
+    let mut annotations = ProjectAnnotations {
+        patches: vec![(0x1001, vec![7, 1]), (0x1002, vec![0])],
+        ..ProjectAnnotations::default()
+    };
+    assert!(engine.apply_annotations(&annotations).unwrap().is_empty());
+    let code = engine.decompile(0x1000).unwrap();
+    assert!(code.contains("return 7;"), "{code}");
+    assert_eq!(engine.read_bytes(0x1000, 3).unwrap(), [0xb8, 7, 0]);
+    let mov = &engine.disassemble(0x1000, 1).unwrap()[0];
+    assert_eq!(mov.bytes, [0xb8, 7, 0, 0, 0]);
+    assert_eq!(engine.patched_file().unwrap(), [0xb8, 7, 0, 0, 0, 0xc3]);
+    let pattern = Pattern::parse("b8 ?? 00").unwrap();
+    assert_eq!(engine.find_bytes(&pattern, 10).unwrap(), [0x1000]);
+
+    annotations.patches = vec![(0x1005, vec![0x90, 0xc3])];
+    let problems = engine.apply_annotations(&annotations).unwrap();
+    assert_eq!(problems, ["0x1006 is not in the file"]);
+    engine
+        .apply_annotations(&ProjectAnnotations::default())
+        .unwrap();
+    assert!(engine.decompile(0x1000).unwrap().contains("0x2a"));
+    std::fs::remove_file(path).unwrap();
 }

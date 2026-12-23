@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::ctypes::{DataModel, TypeLibrary};
 use crate::db::ProjectAnnotations;
 use crate::error::{CoreError, CoreResult};
+use crate::pattern::Pattern;
 use crate::program::{
     DataSymbol, Decompilation, ExportInfo, ImportInfo, LoadOptions, ProcessorInfo, SourceLocation,
     StringInfo, XrefTable,
@@ -82,6 +83,23 @@ pub trait AnalysisEngine: Send + Sync {
     /// Up to `len` bytes of the image; shorter at the end of a section, empty when unmapped.
     fn read_bytes(&self, _addr: u64, _len: usize) -> CoreResult<Vec<u8>> {
         Ok(Vec::new())
+    }
+    /// Addresses where a pattern is found, at most `limit`.
+    fn find_bytes(&self, pattern: &Pattern, limit: usize) -> CoreResult<Vec<u64>> {
+        let mut out = Vec::new();
+        for section in self.binary_info().iter().flat_map(|info| &info.sections) {
+            let bytes = self.read_bytes(section.address, section.size as usize)?;
+            let found = pattern.find_in(&bytes).take(limit - out.len());
+            out.extend(found.map(|at| section.address + at as u64));
+        }
+        Ok(out)
+    }
+
+    /// The whole file with the patches of the annotations in place.
+    fn patched_file(&self) -> CoreResult<Vec<u8>> {
+        Err(CoreError::LoadFailed(
+            "this engine cannot write patched files".into(),
+        ))
     }
     fn source_location(&self, _addr: u64) -> Option<SourceLocation> {
         None

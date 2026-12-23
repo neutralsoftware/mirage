@@ -46,6 +46,7 @@ struct Session {
     signatures: BTreeMap<Address, FuncSig>,
     locals: BTreeMap<Address, LocalEdits>,
     headers: BTreeMap<String, String>,
+    patches: Vec<(Address, Vec<u8>)>,
     user_types: TypeLibrary,
     /// Printed name to address. Rebuilt when names change.
     by_name: HashMap<String, Address>,
@@ -100,7 +101,7 @@ impl GhidraEngine {
             .or_else(|| debug::find(path, &image))
             .unwrap_or_default();
         let name = file_name(path);
-        let mut backend = Backend::new(&name, &image)?;
+        let mut backend = Backend::new(&name, &image, &[])?;
         let libraries = self.signatures.as_deref().map(signature::read_folder);
         let libraries = libraries.unwrap_or_default();
         let mut loaded = Loaded::analyze(&mut image, debug, &mut backend, &libraries)?;
@@ -350,6 +351,7 @@ impl Loaded {
             signatures: BTreeMap::new(),
             locals: BTreeMap::new(),
             headers,
+            patches: Vec::new(),
             user_types,
             by_name: HashMap::new(),
         };
@@ -1147,7 +1149,13 @@ impl AnalysisEngine for GhidraEngine {
         let mut problems = Vec::new();
         let model = loaded.image.data_model();
 
-        if session.headers != annotations.headers {
+        for (start, bytes) in &annotations.patches {
+            let mut addresses = *start..*start + bytes.len() as u64;
+            if let Some(outside) = addresses.find(|&at| loaded.image.offset(at).is_none()) {
+                problems.push(format!("{outside:#x} is not in the file"));
+            }
+        }
+        if session.headers != annotations.headers || session.patches != annotations.patches {
             let mut user = TypeLibrary::default();
             for (title, text) in &annotations.headers {
                 match parse_header(text, model, &loaded.known_types(&user)) {
@@ -1155,9 +1163,11 @@ impl AnalysisEngine for GhidraEngine {
                     Err(err) => problems.push(format!("{title}: {err}")),
                 }
             }
-            // The decompiler cannot redefine a type, so it starts over with the new ones.
-            let backend = Backend::new(&file_name(&self.path), &loaded.image)?;
+            // The decompiler cannot redefine a type or change its memory, so it starts over.
+            let patches = annotations.patches.clone();
+            let backend = Backend::new(&file_name(&self.path), &loaded.image, &patches)?;
             *session = loaded.session(annotations.headers.clone(), user, backend);
+            session.patches = patches;
         }
 
         let known = loaded.known_types(&session.user_types);
@@ -1259,7 +1269,40 @@ impl AnalysisEngine for GhidraEngine {
 
     fn read_bytes(&self, addr: u64, len: usize) -> CoreResult<Vec<u8>> {
         let bytes = self.loaded()?.image.slice(addr);
-        Ok(bytes[..len.min(bytes.len())].to_vec())
+        let mut bytes = bytes[..len.min(bytes.len())].to_vec();
+        mirage_core::apply_patches(&self.session()?.patches, addr, &mut bytes);
+        Ok(bytes)
+    }
+
+    fn patched_file(&self) -> CoreResult<Vec<u8>> {
+        let image = &self.loaded()?.image;
+        let mut file = std::fs::read(&self.path)?;
+        // Universal binaries hold the program somewhere inside.
+        let start = match file == image.bytes {
+            true => Some(0),
+            false => {
+                let head = &image.bytes[..image.bytes.len().min(64)];
+                let mut starts = (0..file.len()).step_by(4);
+                starts.find(|&at| {
+                    file[at..].starts_with(head) && file[at..].starts_with(&image.bytes)
+                })
+            }
+        };
+        let start = start.filter(|_| !image.bytes.is_empty()).ok_or_else(|| {
+            CoreError::LoadFailed(
+                "Libraries, object files and text formats such as Intel HEX cannot be saved with \
+                 changes"
+                    .into(),
+            )
+        })?;
+        for (address, bytes) in &self.session()?.patches {
+            for (address, byte) in (*address..).zip(bytes) {
+                if let Some(at) = image.offset(address) {
+                    file[start + at] = *byte;
+                }
+            }
+        }
+        Ok(file)
     }
 
     fn source_location(&self, addr: u64) -> Option<SourceLocation> {
