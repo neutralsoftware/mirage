@@ -1,3 +1,4 @@
+mod tools;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -10,10 +11,8 @@ use mirage_core::{BinaryInfo, CallGraph, EditEntry, FunctionInfo, ProjectAnnotat
 use crate::fuzzy::fuzzy_match;
 use crate::theme;
 use crate::views::{
-    command_palette::render_command_palette,
-    decompile_pane::render_decompile_pane,
-    disasm_pane::render_disasm_pane,
-    proposal_drawer::render_proposal_drawer,
+    command_palette::render_command_palette, decompile_pane::render_decompile_pane,
+    disasm_pane::render_disasm_pane, proposal_drawer::render_proposal_drawer,
     sidebar::render_sidebar,
 };
 use crate::worker::{FunctionAnalysisSnapshot, WorkerHandle};
@@ -55,6 +54,7 @@ pub struct PaletteItem {
 }
 
 pub struct MirageWorkspace {
+    tools: tools::Tools,
     worker: WorkerHandle,
     focus_handle: FocusHandle,
     input_focus: InputFocus,
@@ -104,6 +104,7 @@ impl MirageWorkspace {
         focus_handle.focus(window);
 
         let mut ws = Self {
+            tools: tools::Tools::new(),
             worker,
             focus_handle,
             input_focus: InputFocus::Workspace,
@@ -150,15 +151,15 @@ impl MirageWorkspace {
         let worker = self.worker.clone();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(2))
-                    .await;
-                let has_project = this
-                    .update(cx, |view, _cx| view.binary_info.is_some())
-                    .unwrap_or(false);
-                if !has_project {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let project = this.update(cx, |view, _cx| {
+                    (view.binary_info.is_some() && !view.tools.opening)
+                        .then_some(view.tools.project)
+                });
+                let Ok(project) = project else { break };
+                let Some(project) = project else {
                     continue;
-                }
+                };
                 let worker_ref = worker.clone();
                 let res = cx
                     .background_executor()
@@ -169,6 +170,9 @@ impl MirageWorkspace {
                 };
                 let keep_going = this
                     .update(cx, |view, cx| {
+                        if project != view.tools.project {
+                            return;
+                        }
                         let changed = view.pending_proposals != snapshot.pending_proposals
                             || view.annotations != snapshot.annotations
                             || view.edit_log_count != snapshot.edit_log_count;
@@ -220,6 +224,15 @@ impl MirageWorkspace {
 
     pub fn open_binary_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let worker = self.worker.clone();
+        if self.tools.opening {
+            return;
+        }
+        self.tools.opening = true;
+        self.tools.prefix.clear();
+        self.tools.project += 1;
+        self.tools.panel = None;
+        self.close_palette(cx);
+        self.analysis_generation += 1;
         let db_path = self.initial_db_path.take();
         let file_label = path
             .file_name()
@@ -235,6 +248,7 @@ impl MirageWorkspace {
                 .spawn(async move { worker.load_binary(path, db_path) })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                view.tools.opening = false;
                 view.loading_label = None;
                 match result {
                     Ok(snapshot) => {
@@ -244,6 +258,12 @@ impl MirageWorkspace {
                             .find(|f| f.name.contains("main"))
                             .or_else(|| snapshot.functions.first())
                             .map(|f| f.address);
+                        view.tools.history.clear();
+                        view.tools.forward.clear();
+                        view.tools.marks.clear();
+                        view.tools.instruction_mode = false;
+                        view.tools.split = 0;
+                        view.show_proposals_drawer = false;
                         view.binary_info = Some(snapshot.info);
                         view.db_path = Some(snapshot.db_path);
                         view.functions = snapshot.functions;
@@ -264,7 +284,21 @@ impl MirageWorkspace {
                         }
                     }
                     Err(err) => {
-                        view.status_banner = Some(format!("Load error: {err}"));
+                        view.binary_info = None;
+                        view.selected_addr = None;
+                        view.active_analysis = None;
+                        view.selected_insn_addr = None;
+                        view.functions.clear();
+                        view.filtered_functions.clear();
+                        view.pending_proposals.clear();
+                        view.call_graph = Default::default();
+                        view.annotations = Default::default();
+                        view.tools.history.clear();
+                        view.tools.forward.clear();
+                        view.tools.marks.clear();
+                        view.edit_log_count = 0;
+                        view.db_path = None;
+                        view.error(format!("Load error: {err}"), cx);
                     }
                 }
                 cx.notify();
@@ -307,6 +341,17 @@ impl MirageWorkspace {
     }
 
     pub fn select_function(&mut self, addr: u64, cx: &mut Context<Self>) {
+        if self.tools.opening {
+            return;
+        }
+        if let Some(old) = self.selected_addr
+            && old != addr
+        {
+            self.tools.history.push(old);
+            self.tools.forward.clear()
+        }
+        self.active_analysis = None;
+        self.decompile_scroll.set_offset(Default::default());
         self.selected_addr = Some(addr);
         self.selected_insn_addr = Some(addr);
         self.analysis_generation = self.analysis_generation.wrapping_add(1);
@@ -357,6 +402,7 @@ impl MirageWorkspace {
     }
 
     pub fn select_instruction(&mut self, addr: u64, cx: &mut Context<Self>) {
+        self.tools.instruction_mode = true;
         self.selected_insn_addr = Some(addr);
         cx.notify();
     }
@@ -545,7 +591,9 @@ impl MirageWorkspace {
         self.edit_log_count = snap.db_state.edit_log_count;
         self.functions = snap.functions;
         self.recompute_filtered_functions();
-        if let Some(analysis) = snap.refreshed_analysis {
+        if let Some(analysis) = snap.refreshed_analysis
+            && self.selected_addr == Some(analysis.addr)
+        {
             self.active_analysis = Some(analysis);
         }
         self.status_banner = Some(snap.status_message);
@@ -564,6 +612,7 @@ impl MirageWorkspace {
     }
 
     pub fn open_palette(&mut self, cx: &mut Context<Self>) {
+        self.tools.panel = None;
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_selected = 0;
@@ -697,7 +746,8 @@ impl MirageWorkspace {
                     .position(|&ix| self.functions.get(ix).is_some_and(|f| f.address == addr))
             })
             .unwrap_or(0);
-        let next = (current as isize + delta)
+        let next = (current as isize)
+            .saturating_add(delta)
             .clamp(0, (self.filtered_functions.len() - 1) as isize) as usize;
         if let Some(&fn_ix) = self.filtered_functions.get(next)
             && let Some(func) = self.functions.get(fn_ix)
@@ -712,6 +762,9 @@ impl MirageWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tools.opening || self.tools_key(event, cx) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
         let cmd_or_ctrl = mods.platform || mods.control;
@@ -789,7 +842,14 @@ impl MirageWorkspace {
                 _ => {}
             },
             InputFocus::SidebarFilter => match key {
-                "escape" | "enter" => {
+                "enter" => {
+                    self.input_focus = InputFocus::Workspace;
+                    if let Some(&ix) = self.filtered_functions.first() {
+                        self.select_function(self.functions[ix].address, cx)
+                    }
+                    cx.notify()
+                }
+                "escape" => {
                     self.input_focus = InputFocus::Workspace;
                     cx.notify();
                 }
@@ -811,8 +871,7 @@ impl MirageWorkspace {
             },
             InputFocus::Workspace => match key {
                 "/" if !cmd_or_ctrl && !mods.alt => self.focus_sidebar_filter(cx),
-                "j" | "down" => self.step_selected_function(1, cx),
-                "k" | "up" => self.step_selected_function(-1, cx),
+
                 "escape" => {
                     if self.show_proposals_drawer {
                         self.show_proposals_drawer = false;
@@ -1049,7 +1108,7 @@ impl MirageWorkspace {
                 div()
                     .text_sm()
                     .text_color(theme::TEXT_SECONDARY)
-                    .child("Fast, keyboard-first static analysis & AI-assisted decompilation"),
+                    .child("Open a Mach-O, ELF or PE file to inspect its code."),
             )
             .child(
                 div()
@@ -1082,7 +1141,8 @@ impl MirageWorkspace {
                     .child("⌘K Command Palette")
                     .child("/ Filter Functions")
                     .child("⌘J Proposals Drawer")
-                    .child("⌘⇧A Raw / Annotated C"),
+                    .child("Space ff  Files")
+                    .child("Space rr  Rename"),
             )
     }
 }
@@ -1104,6 +1164,7 @@ impl Render for MirageWorkspace {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(self.render_top_bar(cx))
+            .child(self.toolbar(cx))
             .child(
                 div()
                     .flex_1()
@@ -1132,8 +1193,18 @@ impl Render for MirageWorkspace {
                                             .w_full()
                                             .flex()
                                             .overflow_hidden()
-                                            .child(render_disasm_pane(self, cx))
-                                            .child(render_decompile_pane(self, cx)),
+                                            .when(self.tools.split == 3, |el| {
+                                                el.child(self.graph(cx))
+                                            })
+                                            .when(self.tools.split == 4, |el| {
+                                                el.child(self.hex_view(cx))
+                                            })
+                                            .when(matches!(self.tools.split, 0 | 2), |el| {
+                                                el.child(render_disasm_pane(self, cx))
+                                            })
+                                            .when(matches!(self.tools.split, 0 | 1), |el| {
+                                                el.child(render_decompile_pane(self, cx))
+                                            }),
                                     )
                                     .when(show_drawer, |el| {
                                         el.child(render_proposal_drawer(self, cx))
@@ -1142,6 +1213,21 @@ impl Render for MirageWorkspace {
                             .into_any_element()
                     }),
             )
+            .when(self.tools.opening, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(theme::palette_backdrop())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(self.loading_label.clone().unwrap_or_default()),
+                )
+            })
+            .child(self.status())
+            .when(self.tools.panel.is_some(), |el| el.child(self.dialog(cx)))
             .when(palette_open, |el| {
                 el.child(render_command_palette(self, cx))
             })

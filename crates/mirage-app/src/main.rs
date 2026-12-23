@@ -96,3 +96,6 @@ fn application_run(
         cx.activate(true);
     });
 }
+
+mod syntax;
+mod assistant;

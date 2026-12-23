@@ -1,4 +1,4 @@
-use gpui::{Context, FontWeight, Rgba, div, prelude::*, px};
+use gpui::{Context, FontWeight, div, prelude::*, px};
 use mirage_core::HeuristicKind;
 
 use crate::theme;
@@ -27,6 +27,7 @@ pub fn render_decompile_pane(
         DecompileMode::Annotated => annotate_c(ws, &analysis.raw_c, analysis.addr),
     });
 
+    let mut block=false;
     let lines: Vec<(usize, String)> = displayed_c
         .as_deref()
         .unwrap_or("")
@@ -254,7 +255,7 @@ pub fn render_decompile_pane(
                             let is_synced = selected_insn_needle
                                 .as_deref()
                                 .is_some_and(|needle| text.to_ascii_lowercase().contains(needle));
-                            let color = classify_c_line_color(&text);
+                            let styled = crate::syntax::highlight(text,false,&mut block);
                             div()
                                 .w_full()
                                 .px_3()
@@ -276,7 +277,7 @@ pub fn render_decompile_pane(
                                         .text_color(theme::TEXT_MUTED)
                                         .child(format!("{line_no:>3}")),
                                 )
-                                .child(div().flex_1().min_w_0().text_color(color).child(text))
+                                .child(div().flex_1().min_w_0().child(styled))
                         }))
                         .into_any_element()
                 }),
@@ -316,39 +317,6 @@ fn annotate_c(ws: &MirageWorkspace, raw_c: &str, func_addr: u64) -> String {
     } else {
         format!("{}\n\n{body}", header.join("\n"))
     }
-}
-
-fn classify_c_line_color(line: &str) -> Rgba {
-    let trimmed = line.trim();
-    if trimmed.starts_with("//") || trimmed.starts_with("/*") {
-        return theme::C_COMMENT;
-    }
-    if trimmed.starts_with("return ")
-        || trimmed == "return;"
-        || trimmed.starts_with("if ")
-        || trimmed.starts_with("else")
-        || trimmed.starts_with("while ")
-        || trimmed.starts_with("for ")
-        || trimmed.starts_with("switch ")
-    {
-        return theme::C_KEYWORD;
-    }
-    if trimmed.contains('"') {
-        return theme::C_STRING;
-    }
-    if trimmed.starts_with("void ")
-        || trimmed.starts_with("int")
-        || trimmed.starts_with("uint")
-        || trimmed.starts_with("char ")
-        || trimmed.starts_with("long ")
-        || trimmed.starts_with("xunknown")
-    {
-        return theme::C_TYPE;
-    }
-    if trimmed.contains("0x") {
-        return theme::C_NUMBER;
-    }
-    theme::TEXT_PRIMARY
 }
 
 fn extract_hex_literal(operands: &str) -> Option<String> {

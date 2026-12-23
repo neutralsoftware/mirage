@@ -20,14 +20,14 @@ pub const BORDER_ACCENT: Rgba = hex_rgb(0x3B4666);
 
 pub const TEXT_PRIMARY: Rgba = hex_rgb(0xE6E9F2);
 pub const TEXT_SECONDARY: Rgba = hex_rgb(0x9BA3B8);
-pub const TEXT_MUTED: Rgba = hex_rgb(0x636B80);
+pub const TEXT_MUTED: Rgba = hex_rgb(0x909AB1);
 
-pub const ACCENT: Rgba = hex_rgb(0x7AA2F7);
+pub const ACCENT: Rgba = hex_rgb(0xB49AFF);
 pub const ACCENT_SOFT: Rgba = hex_rgb(0x1C2538);
 
 // Disassembly syntax colors.
-pub const ADDR_COLOR: Rgba = hex_rgb(0x6C758C);
-pub const BYTES_COLOR: Rgba = hex_rgb(0x4E566A);
+pub const ADDR_COLOR: Rgba = hex_rgb(0xA1AAC0);
+pub const BYTES_COLOR: Rgba = hex_rgb(0x858FA7);
 pub const MNEM_CTRL: Rgba = hex_rgb(0xC099FF);
 pub const MNEM_STACK: Rgba = hex_rgb(0x7DCFFF);
 pub const MNEM_DEFAULT: Rgba = hex_rgb(0x82AAFF);
@@ -38,7 +38,7 @@ pub const C_KEYWORD: Rgba = hex_rgb(0xC099FF);
 pub const C_TYPE: Rgba = hex_rgb(0x7DCFFF);
 pub const C_NUMBER: Rgba = hex_rgb(0xF6B782);
 pub const C_STRING: Rgba = hex_rgb(0x98D69B);
-pub const C_COMMENT: Rgba = hex_rgb(0x636B80);
+pub const C_COMMENT: Rgba = hex_rgb(0x909AB1);
 
 // Proposal / git-style diff colors.
 pub const DIFF_ADD_BG: Rgba = hex_rgb(0x13261E);

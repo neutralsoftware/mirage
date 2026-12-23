@@ -77,8 +77,9 @@ enum WorkerRequest {
         active_addr: Option<u64>,
         reply: Sender<Result<ProposalMutationSnapshot, String>>,
     },
-    ApplyHumanRename {
+    HumanEdit {
         addr: u64,
+        kind: EditKind,
         new_name: String,
         reply: Sender<Result<ProposalMutationSnapshot, String>>,
     },
@@ -189,16 +190,17 @@ impl WorkerHandle {
         rx.recv().map_err(|_| "worker dropped reply".to_string())?
     }
 
-    #[allow(dead_code)]
-    pub fn apply_human_rename(
+    pub fn human_edit(
         &self,
         addr: u64,
+        kind: EditKind,
         new_name: String,
     ) -> Result<ProposalMutationSnapshot, String> {
         let (reply, rx) = mpsc::channel();
         self.tx
-            .send(WorkerRequest::ApplyHumanRename {
+            .send(WorkerRequest::HumanEdit {
                 addr,
+                kind,
                 new_name,
                 reply,
             })
@@ -283,8 +285,8 @@ impl WorkerState {
         if entry.kind != EditKind::Rename {
             return;
         }
-        let target_name = restored_value
-            .or_else(|| self.original_names.get(&entry.address).map(String::as_str));
+        let target_name =
+            restored_value.or_else(|| self.original_names.get(&entry.address).map(String::as_str));
         if let Some(name) = target_name {
             let _ = self.engine.rename_symbol(entry.address, name);
         }
@@ -302,8 +304,20 @@ impl WorkerState {
             .cloned()
             .ok_or_else(|| "engine returned no binary info".to_string())?;
 
-        let db_path = explicit_db.unwrap_or_else(|| default_db_path(&path));
-        let db = ProjectDb::open(&db_path).map_err(|e| e.to_string())?;
+        let mut db_path = explicit_db
+            .clone()
+            .unwrap_or_else(|| default_db_path(&path));
+        let db = match ProjectDb::open(&db_path) {
+            Ok(db) => db,
+            Err(_) if explicit_db.is_none() && !db_path.exists() => {
+                let root = PathBuf::from(std::env::var_os("HOME").ok_or("Missing home directory")?)
+                    .join("Library/Application Support/Mirage/Projects");
+                std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+                db_path = root.join(format!("{}.sqlite", info.binary_hash));
+                ProjectDb::open(&db_path).map_err(|e| e.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         let functions = self.engine.functions().map_err(|e| e.to_string())?;
         let call_graph = self.engine.call_graph().unwrap_or_default();
 
@@ -392,7 +406,8 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                 let _ = reply.send(state.inspect(addr, disasm_limit, unbounded));
             }
             WorkerRequest::ReDecompile { addr, reply } => {
-                let _ = reply.send(state.inspect(addr, state.last_disasm_limit, state.last_unbounded));
+                let _ =
+                    reply.send(state.inspect(addr, state.last_disasm_limit, state.last_unbounded));
             }
             WorkerRequest::AcceptProposal {
                 edit_id,
@@ -482,8 +497,9 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                 })();
                 let _ = reply.send(result);
             }
-            WorkerRequest::ApplyHumanRename {
+            WorkerRequest::HumanEdit {
                 addr,
+                kind,
                 new_name,
                 reply,
             } => {
@@ -499,7 +515,7 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                         .apply_human_edit(NewEdit {
                             binary_hash: hash,
                             address: addr,
-                            kind: EditKind::Rename,
+                            kind,
                             slot: String::new(),
                             source: EditSource::Human,
                             new_value: new_name,
@@ -508,8 +524,12 @@ fn run_worker(engine: Box<dyn AnalysisEngine>, rx: Receiver<WorkerRequest>) {
                         })
                         .map_err(|e| e.to_string())?;
                     state.sync_engine_rename(&entry, Some(&entry.new_value));
-                    let msg = format!("Renamed {:#x} → {}", entry.address, entry.new_value);
-                    state.build_mutation_snapshot(&entry, Some(addr), msg)
+                    let msg = format!("Saved {:?} @ {:#x}", kind, entry.address);
+                    state.build_mutation_snapshot(
+                        &entry,
+                        (kind == EditKind::Rename).then_some(addr),
+                        msg,
+                    )
                 })();
                 let _ = reply.send(result);
             }
@@ -602,17 +622,18 @@ mod tests {
         }
 
         fn rename_symbol(&self, addr: u64, new_name: &str) -> CoreResult<()> {
-            self.names.lock().unwrap().insert(addr, new_name.to_string());
+            self.names
+                .lock()
+                .unwrap()
+                .insert(addr, new_name.to_string());
             Ok(())
         }
     }
 
     #[test]
     fn worker_handles_load_inspect_accept_reject_undo_redo_and_refresh() {
-        let db_path = std::env::temp_dir().join(format!(
-            "mirage_worker_test_{}.sqlite",
-            std::process::id()
-        ));
+        let db_path =
+            std::env::temp_dir().join(format!("mirage_worker_test_{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&db_path);
 
         let handle = WorkerHandle::spawn(Box::new(MockWorkerEngine::new()));
@@ -687,6 +708,25 @@ mod tests {
                 .contains("parse_hdr")
         );
 
+        let edited = handle
+            .human_edit(0x1000, EditKind::Rename, "handler".into())
+            .unwrap();
+        assert_eq!(edited.db_state.annotations.renames[&0x1000], "handler");
+        let edited = handle
+            .human_edit(0x1004, EditKind::Comment, "branch".into())
+            .unwrap();
+        assert_eq!(edited.db_state.annotations.comments[&0x1004], "branch");
+        let edited = handle
+            .human_edit(
+                0x1000,
+                EditKind::FunctionSignature,
+                "void handler(void)".into(),
+            )
+            .unwrap();
+        assert_eq!(
+            edited.db_state.annotations.signatures[&0x1000],
+            "void handler(void)"
+        );
         handle.shutdown();
         let _ = std::fs::remove_file(&db_path);
     }

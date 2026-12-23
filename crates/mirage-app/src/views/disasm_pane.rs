@@ -100,16 +100,16 @@ pub fn render_disasm_pane(
                 .px_3()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
                 .bg(theme::BG_APP)
                 .border_b_1()
                 .border_color(theme::BORDER_SUBTLE)
                 .font_family(theme::FONT_MONO)
                 .text_xs()
                 .text_color(theme::TEXT_MUTED)
-                .child(div().w(px(116.0)).flex_none().child("ADDRESS"))
-                .child(div().w(px(154.0)).flex_none().child("BYTES"))
-                .child(div().w(px(68.0)).flex_none().child("MNEM"))
+                .child(div().w(px(96.0)).flex_none().child("ADDRESS"))
+                .child(div().w(px(102.0)).flex_none().child("BYTES"))
+                .child(div().w(px(54.0)).flex_none().child("MNEM"))
                 .child(div().flex_1().min_w_0().child("OPERANDS")),
         )
         // Virtualized instruction stream
@@ -152,7 +152,7 @@ pub fn render_disasm_pane(
                                         .px_3()
                                         .flex()
                                         .items_center()
-                                        .gap_3()
+                                        .gap_2()
                                         .font_family(theme::FONT_MONO)
                                         .text_xs()
                                         .cursor_pointer()
@@ -173,14 +173,14 @@ pub fn render_disasm_pane(
                                         }))
                                         .child(
                                             div()
-                                                .w(px(116.0))
+                                                .w(px(96.0))
                                                 .flex_none()
                                                 .text_color(theme::ADDR_COLOR)
                                                 .child(format!("{addr:#012x}")),
                                         )
                                         .child(
                                             div()
-                                                .w(px(154.0))
+                                                .w(px(102.0))
                                                 .flex_none()
                                                 .truncate()
                                                 .text_color(theme::BYTES_COLOR)
@@ -188,7 +188,7 @@ pub fn render_disasm_pane(
                                         )
                                         .child(
                                             div()
-                                                .w(px(68.0))
+                                                .w(px(54.0))
                                                 .flex_none()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(mnem_color)
@@ -206,7 +206,7 @@ pub fn render_disasm_pane(
                                                     div()
                                                         .truncate()
                                                         .text_color(theme::OPERAND_COLOR)
-                                                        .child(insn.operands.clone()),
+                                                        .child(crate::syntax::highlight(insn.operands.clone(),true,&mut false)),
                                                 )
                                                 .when_some(comment, |el, text| {
                                                     el.child(
