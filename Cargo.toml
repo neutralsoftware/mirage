@@ -13,7 +13,7 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-gpui = "0.3.0"
+gpui = "0.2.2"
 ghidra-decompiler = "2.1.0"
 object = "0.41.1"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
