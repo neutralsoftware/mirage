@@ -3,7 +3,7 @@
 use gpui::{
     AnyElement, Context, FontWeight, KeyDownEvent, SharedString, Window, div, prelude::*, px,
 };
-use mirage_core::{Address, EditKind, Xref};
+use mirage_core::{Address, EditKind, Pattern, Xref};
 
 use super::Workspace;
 use super::processor::Chooser;
@@ -34,6 +34,9 @@ pub enum Prompt {
     /// `host:port` of a debug server.
     Connect,
     Register(String),
+    FindBytes,
+    /// Bytes to put at an address.
+    Bytes(Address),
 }
 
 pub enum Dialog {
@@ -45,6 +48,12 @@ pub enum Dialog {
     References {
         to: Address,
         rows: Vec<Xref>,
+        index: usize,
+    },
+    /// Where bytes were found.
+    Found {
+        title: String,
+        rows: Vec<Address>,
         index: usize,
     },
     Settings {
@@ -91,6 +100,21 @@ impl Workspace {
                     self.submit(cx);
                 } else if input.key(event, cx) {
                     *problem = None;
+                }
+            }
+            Some(Dialog::Found { rows, index, .. }) => {
+                let last = rows.len() - 1;
+                match key {
+                    "down" | "j" | "tab" => *index = (*index + 1).min(last),
+                    "up" | "k" => *index = index.saturating_sub(1),
+                    "pagedown" => *index = (*index + 10).min(last),
+                    "pageup" => *index = index.saturating_sub(10),
+                    "enter" => {
+                        let address = rows[*index];
+                        self.dialog = None;
+                        self.go_to(address, cx);
+                    }
+                    _ => {}
                 }
             }
             Some(Dialog::References { rows, index, .. }) => match key {
@@ -211,6 +235,23 @@ impl Workspace {
                     None => refuse(self, "Type a number such as 42 or 0x2a"),
                 };
             }
+            Prompt::FindBytes => {
+                // Words without quotes are meant as text.
+                let pattern = Pattern::parse(&value)
+                    .or_else(|| Pattern::parse(&format!("\"{}\"", value.trim_matches('"'))));
+                return match pattern {
+                    Some(pattern) => self.find_bytes(value, pattern, cx),
+                    None => refuse(self, "Type bytes such as 48 8b ?? 05, or text"),
+                };
+            }
+            Prompt::Bytes(address) => {
+                let bytes = Pattern::parse(&value).and_then(|pattern| pattern.exact());
+                return match bytes {
+                    Some(bytes) => self.change_bytes(address, bytes, cx),
+                    None if value.is_empty() => self.restore_bytes(address, cx),
+                    None => refuse(self, "Type bytes such as 90 90, or text in quotes"),
+                };
+            }
             Prompt::Rename(address) if is_name(&value) => {
                 (address, EditKind::Rename, String::new())
             }
@@ -270,7 +311,14 @@ impl Workspace {
                 self.render_prompt(prompt, input, problem.as_deref(), cx),
             ),
             Dialog::References { to, rows, index } => {
-                (680., self.render_references(*to, rows, *index, cx))
+                let title = self.project.as_ref().map(|p| p.label(*to));
+                let title = format!("References to {}", title.unwrap_or_default());
+                let rows = rows.iter().map(|x| (x.from, x.kind.label()));
+                (680., self.render_places(title, rows, *index, cx))
+            }
+            Dialog::Found { title, rows, index } => {
+                let rows = rows.iter().map(|&address| (address, ""));
+                (680., self.render_places(title.clone(), rows, *index, cx))
             }
             Dialog::Settings { index } => (560., self.render_settings(*index, cx)),
             Dialog::Processor(chooser) => (680., self.render_processor(chooser, cx)),
@@ -405,6 +453,21 @@ impl Workspace {
                 "The program goes on with the new value.".into(),
                 "0x2a",
             ),
+            Prompt::FindBytes => (
+                "Find bytes or text".into(),
+                "Hexadecimal bytes with ?? for unknown ones, or text.".into(),
+                "48 8b ?? 05",
+            ),
+            Prompt::Bytes(address) => (
+                format!("Bytes at {}", label(*address)),
+                match self.debug.reader() {
+                    Some(_) => "Changes the running program only.".into(),
+                    None => "The file stays as it is until you save a patched copy. Leave empty \
+                             to bring back the original."
+                        .into(),
+                },
+                "90 90",
+            ),
             Prompt::Model => (
                 format!("Model for {provider}"),
                 "Leave empty for the default.".into(),
@@ -473,6 +536,7 @@ impl Workspace {
                                 Prompt::Run => "Run",
                                 Prompt::Attach => "Attach",
                                 Prompt::Connect => "Connect",
+                                Prompt::FindBytes => "Find",
                                 _ => "Done",
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -484,10 +548,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_references(
+    /// A list of addresses, each with a word about it.
+    fn render_places(
         &self,
-        to: Address,
-        rows: &[Xref],
+        title: String,
+        rows: impl ExactSizeIterator<Item = (Address, &'static str)>,
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -495,9 +560,10 @@ impl Workspace {
         let Some(project) = &self.project else {
             return div().into_any_element();
         };
+        let count = rows.len();
         let skip = (index + 1)
             .saturating_sub(ROWS - 2)
-            .min(rows.len().saturating_sub(ROWS));
+            .min(count.saturating_sub(ROWS));
         div()
             .child(
                 div()
@@ -510,54 +576,60 @@ impl Workspace {
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("References to {}", project.label(to))),
+                            .child(title),
                     )
                     .child(
                         div()
                             .flex_none()
                             .text_color(theme::text_muted())
-                            .child(rows.len().to_string()),
+                            .child(count.to_string()),
                     ),
             )
             .child(
                 div()
                     .p_1p5()
-                    .children(rows.iter().enumerate().skip(skip).take(ROWS).map(|(n, x)| {
-                        let from = x.from;
-                        let place = match project.function_around(from) {
-                            Some(f) => project.function_name(f),
-                            None => project
-                                .section(from)
-                                .map(|s| s.name.clone())
-                                .unwrap_or_default(),
-                        };
-                        let column = |text: String| {
-                            div()
-                                .flex_none()
-                                .text_color(theme::text_muted())
-                                .child(text)
-                        };
-                        div()
-                            .id(("reference", n))
-                            .flex()
-                            .items_center()
-                            .gap_4()
-                            .h(px(27.))
-                            .px_2p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(12.))
-                            .when(n == index, |el| el.bg(theme::bg_active_pill()))
-                            .hover(|s| s.bg(theme::bg_hover()))
-                            .child(column(format!("{from:#x}")).w(px(110.)))
-                            .child(column(x.kind.label().into()).w(px(60.)))
-                            .child(div().flex_1().min_w_0().truncate().child(place))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dialog = None;
-                                this.go_to(from, cx);
-                            }))
-                    })),
+                    .children(
+                        rows.enumerate()
+                            .skip(skip)
+                            .take(ROWS)
+                            .map(|(n, (from, kind))| {
+                                let place = match project.function_around(from) {
+                                    Some(f) => project.function_name(f),
+                                    None => project
+                                        .section(from)
+                                        .map(|s| s.name.clone())
+                                        .unwrap_or_default(),
+                                };
+                                let column = |text: String| {
+                                    div()
+                                        .flex_none()
+                                        .text_color(theme::text_muted())
+                                        .child(text)
+                                };
+                                div()
+                                    .id(("reference", n))
+                                    .flex()
+                                    .items_center()
+                                    .gap_4()
+                                    .h(px(27.))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(12.))
+                                    .when(n == index, |el| el.bg(theme::bg_active_pill()))
+                                    .hover(|s| s.bg(theme::bg_hover()))
+                                    .child(column(format!("{from:#x}")).w(px(110.)))
+                                    .when(!kind.is_empty(), |el| {
+                                        el.child(column(kind.into()).w(px(60.)))
+                                    })
+                                    .child(div().flex_1().min_w_0().truncate().child(place))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dialog = None;
+                                        this.go_to(from, cx);
+                                    }))
+                            }),
+                    ),
             )
             .into_any_element()
     }

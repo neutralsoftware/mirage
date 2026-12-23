@@ -11,6 +11,7 @@ mod hex;
 mod inspector;
 mod overview;
 mod palette;
+mod patch;
 mod processor;
 #[cfg(debug_assertions)]
 mod script;
@@ -1054,6 +1055,9 @@ impl Workspace {
         let Some(project) = &mut self.project else {
             return;
         };
+        if project.program.edits.annotations.patches != change.edits.annotations.patches {
+            self.hex.refresh();
+        }
         project.program.edits = change.edits;
         project.program.types = change.types;
         if let Some(problem) = change.problems.first() {
@@ -1099,6 +1103,11 @@ impl Workspace {
             CopyCode | CopyListing | CopyGraph | Refresh | Retype | ExportListing | ToggleGraph => {
                 self.open.is_some()
             }
+            SavePatched => self
+                .project
+                .as_ref()
+                .is_some_and(|p| !p.program.edits.annotations.patches.is_empty()),
+            EraseInstruction => self.open.is_some() && self.view.is_function(),
             DebugRun | DebugAttach | DebugConnect | DebugPanel | Breakpoint | StepOver
             | StepInto | StepOut | RunToCursor | Pause | StopDebugging => self.can_debug(command),
             _ => self.project.is_some(),
@@ -1158,6 +1167,10 @@ impl Workspace {
             }
             Command::Bookmark => self.bookmark(cx),
             Command::Declare => self.ask_for(Prompt::Declare, String::new()),
+            Command::ChangeBytes => self.ask_for_bytes(cx),
+            Command::EraseInstruction => self.erase_instruction(cx),
+            Command::SavePatched => self.save_patched(cx),
+            Command::FindBytes => self.ask_for(Prompt::FindBytes, String::new()),
             Command::Undo => self.change(cx, |worker| worker.undo()),
             Command::Redo => self.change(cx, |worker| worker.redo()),
             Command::Refresh => {

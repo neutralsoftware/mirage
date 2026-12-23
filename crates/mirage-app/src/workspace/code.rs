@@ -15,7 +15,7 @@ use crate::listing::{Kind, Row, Tint};
 use crate::project::NameKind;
 use crate::theme;
 
-const MENU: [Command; 11] = [
+const MENU: [Command; 13] = [
     Command::Follow,
     Command::References,
     Command::Rename,
@@ -24,6 +24,8 @@ const MENU: [Command; 11] = [
     Command::Bookmark,
     Command::Breakpoint,
     Command::RunToCursor,
+    Command::ChangeBytes,
+    Command::EraseInstruction,
     Command::CopyName,
     Command::CopyAddress,
     Command::ToggleGraph,
@@ -191,7 +193,16 @@ impl Workspace {
         let mut line = Line::default();
         let is_current = self.debug.current() == Some(row.address);
         self.push_mark(&mut line, &[row.address], is_current);
-        line.push(&format!("{:x}  ", row.address), theme::addr_color());
+        let end = row.address + row.size;
+        let is_patched = self
+            .project
+            .as_ref()
+            .is_some_and(|p| p.program.edits.annotations.is_patched(row.address..end));
+        let color = match is_patched {
+            true => theme::breakpoint(),
+            false => theme::addr_color(),
+        };
+        line.push(&format!("{:x}  ", row.address), color);
         if self.settings.show_bytes {
             line.push(
                 &format!("{:<24}", shorten(&row.bytes, 23)),

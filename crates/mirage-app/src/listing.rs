@@ -32,6 +32,7 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct Row {
     pub address: Address,
+    pub size: u64,
     pub bytes: String,
     pub mnemonic: String,
     pub kind: Kind,
@@ -61,6 +62,7 @@ pub fn rows(function: &Function, project: &Project) -> Vec<Row> {
             let operands = pieces(&instruction.operands, |address| project.name(address));
             Row {
                 address: instruction.address,
+                size: instruction.bytes.len() as u64,
                 bytes: instruction.hex_bytes(),
                 mnemonic: instruction.mnemonic.to_ascii_lowercase(),
                 kind: kind(instruction),

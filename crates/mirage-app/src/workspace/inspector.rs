@@ -486,6 +486,7 @@ impl Workspace {
             EditKind::LocalRename => "Rename variable",
             EditKind::TypeHeader => "C declarations",
             EditKind::Bookmark => "Bookmark",
+            EditKind::Patch => "Change bytes",
         };
         let old = match entry.kind {
             EditKind::Rename => Some(project.label(address)),

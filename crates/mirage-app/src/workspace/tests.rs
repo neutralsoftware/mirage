@@ -335,6 +335,69 @@ fn questions_are_typed_next_to_the_code(cx: &mut TestAppContext) {
     window.run_until_parked();
 }
 
+#[gpui::test]
+fn bytes_are_found_and_changed(cx: &mut TestAppContext) {
+    let (view, _, mut window) = open(cx, "patches");
+    let window = &mut window;
+    let original = code(&view, window);
+    let (first, size) = view.update(window, |this, cx| {
+        this.show(View::Code, cx);
+        let row = &this.open.as_ref().unwrap().rows[0];
+        (row.address, row.size)
+    });
+    let bytes = |view: &gpui::Entity<Workspace>, window: &mut VisualTestContext| {
+        view.read_with(window, |this, _| {
+            this.open.as_ref().unwrap().rows[0].bytes.clone()
+        })
+    };
+    let before = bytes(&view, window);
+
+    // The selected instruction does nothing any more, until that is taken back.
+    view.update(window, |this, cx| {
+        this.address = first;
+        this.run(Command::EraseInstruction, cx);
+    });
+    window.run_until_parked();
+    assert_eq!(bytes(&view, window), "90");
+    view.read_with(window, |this, _| {
+        let edits = &this.project.as_ref().unwrap().program.edits;
+        assert_eq!(edits.annotations.patches[0].1.len() as u64, size);
+        assert!(this.can(Command::SavePatched));
+    });
+    window.simulate_keystrokes("secondary-z");
+    window.run_until_parked();
+    assert_eq!(bytes(&view, window), before);
+    assert_eq!(code(&view, window), original);
+
+    // The same by hand, and back with nothing.
+    window.simulate_keystrokes("e");
+    window.run_until_parked();
+    window.simulate_input("nonsense");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |this, _| assert!(this.dialog.is_some()));
+    window.simulate_keystrokes("secondary-a");
+    window.simulate_input("cc");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(bytes(&view, window), "cc");
+    window.simulate_keystrokes("e");
+    window.run_until_parked();
+    window.simulate_keystrokes("backspace enter");
+    window.run_until_parked();
+    assert_eq!(bytes(&view, window), before);
+
+    window.simulate_keystrokes("secondary-shift-f");
+    window.simulate_input("ff ff ??");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    view.read_with(window, |this, _| {
+        assert!(matches!(&this.dialog, Some(Dialog::Found { rows, .. }) if rows.len() > 1));
+    });
+    window.simulate_keystrokes("down enter");
+    window.run_until_parked();
+    view.read_with(window, |this, _| assert!(this.dialog.is_none()));
+}
+
 /// An emulated board that is stopped when it goes out of scope.
 struct Board(std::process::Child);
 

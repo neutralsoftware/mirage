@@ -246,7 +246,10 @@ impl Workspace {
         };
         let mut line = Line::default();
         line.push(&format!("{start:x}  "), theme::addr_color());
+        let patches = &project.program.edits.annotations;
+        let is_patched = self.debug.reader().is_none() && patches.is_patched(bytes.clone());
         let color = |at: Address, byte: u8| match byte {
+            _ if is_patched && patches.is_patched(at..at + 1) => theme::breakpoint(),
             _ if self.has_changed(at) => theme::warn_fg(),
             0 => theme::bytes_color(),
             0x20..=0x7e => theme::c_string(),

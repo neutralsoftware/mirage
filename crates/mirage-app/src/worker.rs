@@ -13,7 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use mirage_core::{
     Address, AnalysisEngine, BinaryInfo, CallGraph, CoreError, DataModel, DataSymbol,
     Decompilation, EditEntry, EditKind, EditSource, ExportInfo, FlowGraph, FunctionInfo,
-    HeuristicReport, ImportInfo, Instruction, LoadOptions, NewEdit, ProcessorInfo,
+    HeuristicReport, ImportInfo, Instruction, LoadOptions, NewEdit, Pattern, ProcessorInfo,
     ProjectAnnotations, ProjectDb, SourceLocation, StringInfo, TypeLibrary, XrefTable,
     analyze_function_heuristics,
 };
@@ -205,6 +205,34 @@ impl WorkerHandle {
 
     pub fn read_bytes(&self, address: Address, len: usize) -> Result<Vec<u8>, String> {
         self.run(move |worker| worker.engine.read_bytes(address, len).map_err(text))
+    }
+
+    pub fn find_bytes(&self, pattern: Pattern, limit: usize) -> Result<Vec<Address>, String> {
+        self.run(move |worker| worker.engine.find_bytes(&pattern, limit).map_err(text))
+    }
+
+    /// Writes a copy of the program with all changed bytes.
+    pub fn save_patched(&self, to: PathBuf) -> Result<(), String> {
+        self.run(move |worker| {
+            let original = PathBuf::from(
+                &worker
+                    .engine
+                    .binary_info()
+                    .ok_or("No program is open")?
+                    .path,
+            );
+            let bytes = worker.engine.patched_file().map_err(text)?;
+            let is_same = original.canonicalize().ok().zip(to.canonicalize().ok());
+            if is_same.is_some_and(|(a, b)| a == b) {
+                return Err("Choose another name, so that the original stays as it is".into());
+            }
+            std::fs::write(&to, bytes).map_err(text)?;
+            // Programs stay programs.
+            if let Ok(metadata) = std::fs::metadata(&original) {
+                let _ = std::fs::set_permissions(&to, metadata.permissions());
+            }
+            Ok(())
+        })
     }
 
     /// The instructions from an address on, as far as they can be decoded.
