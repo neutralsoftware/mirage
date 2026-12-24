@@ -68,6 +68,7 @@ pub enum Command {
     Settings,
     Shortcuts,
     Guide,
+    About,
 }
 
 pub struct Entry {
@@ -190,6 +191,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(Settings, "Settings", "cmd-,", "Help"),
     entry(Shortcuts, "Keyboard shortcuts", "?", "Help"),
     entry(Guide, "Getting started", "f1", "Help"),
+    entry(About, "About Mirage", "", "Help"),
 ];
 
 impl Command {

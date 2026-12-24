@@ -131,10 +131,12 @@ impl Input {
             "home" => self.move_to(0),
             "end" => self.move_to(self.text.len()),
             "a" if command => self.all_selected = !self.text.is_empty(),
-            "c" | "x" if command && self.all_selected => {
-                cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
-                if key == "x" {
-                    self.clear();
+            "c" | "x" if command => {
+                if self.all_selected {
+                    cx.write_to_clipboard(ClipboardItem::new_string(self.text.clone()));
+                    if key == "x" {
+                        self.clear();
+                    }
                 }
             }
             "v" if command => {

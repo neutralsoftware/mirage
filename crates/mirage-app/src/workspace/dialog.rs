@@ -6,7 +6,6 @@ use gpui::{
 use mirage_core::{Address, EditKind, Pattern, Xref};
 
 use super::Workspace;
-use super::glass;
 use super::processor::Chooser;
 use super::text::{caption, key_cap};
 use mirage_debug::Start;
@@ -62,6 +61,7 @@ pub enum Dialog {
     Processor(Chooser),
     Shortcuts,
     Guide,
+    About,
     Message {
         title: String,
         text: String,
@@ -139,7 +139,7 @@ impl Workspace {
                 _ => {}
             },
             Some(Dialog::Processor(_)) => self.processor_key(event, cx),
-            Some(Dialog::Message { .. }) if key == "enter" => self.dialog = None,
+            Some(Dialog::Message { .. } | Dialog::About) if key == "enter" => self.dialog = None,
             _ => {}
         }
     }
@@ -315,6 +315,7 @@ impl Workspace {
             Dialog::Processor(chooser) => (680., self.render_processor(chooser, cx)),
             Dialog::Shortcuts => (820., self.render_shortcuts(window)),
             Dialog::Guide => (760., render_guide(window)),
+            Dialog::About => (480., render_about()),
             Dialog::Message { title, text } => (
                 480.,
                 div()
@@ -331,8 +332,17 @@ impl Workspace {
                     .into_any_element(),
             ),
         };
-        let card =
-            glass::sheet("dialog", width + 10., content).on_click(|_, _, cx| cx.stop_propagation());
+        let card = div()
+            .id("dialog")
+            .w(px(width))
+            .rounded_xl()
+            .overflow_hidden()
+            .bg(theme::bg_panel())
+            .border_1()
+            .border_color(theme::border_accent())
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(content);
         Some(
             div()
                 .id("dialog-backdrop")
@@ -468,8 +478,8 @@ impl Workspace {
                     .m_3()
                     .mb_2()
                     .h(px(38.))
-                    .px_3p5()
-                    .rounded_full()
+                    .px_3()
+                    .rounded_md()
                     .bg(theme::bg_field())
                     .border_1()
                     .border_color(if problem.is_some() {
@@ -498,21 +508,27 @@ impl Workspace {
                             .child(problem.map_or(hint, str::to_string)),
                     )
                     .child(
-                        glass::metal_label(
-                            "submit",
-                            0.,
-                            match prompt {
+                        div()
+                            .id("submit")
+                            .flex_none()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme::accent())
+                            .text_color(theme::accent_ink())
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.86))
+                            .child(match prompt {
                                 Prompt::Run => "Run",
                                 Prompt::Attach => "Attach",
                                 Prompt::Connect => "Connect",
                                 Prompt::FindBytes => "Find",
                                 _ => "Done",
-                            },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.submit(cx);
-                            cx.notify();
-                        })),
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.submit(cx);
+                                cx.notify();
+                            })),
                     ),
             )
             .into_any_element()
@@ -583,7 +599,7 @@ impl Workspace {
                                     .gap_4()
                                     .h(px(27.))
                                     .px_2p5()
-                                    .rounded(px(11.))
+                                    .rounded_md()
                                     .cursor_pointer()
                                     .font_family(theme::FONT_MONO)
                                     .text_size(px(12.))
@@ -660,7 +676,7 @@ impl Workspace {
                             .items_center()
                             .h(px(46.))
                             .px_2()
-                            .rounded(px(11.))
+                            .rounded_md()
                             .cursor_pointer()
                             .when(n == index, |el| el.bg(theme::bg_elevated()))
                             .child(div().flex_1().child(title).when(!detail.is_empty(), |el| {
@@ -778,6 +794,32 @@ fn scroller(id: &'static str, window: &Window) -> gpui::Stateful<gpui::Div> {
     div().id(id).max_h(height).overflow_y_scroll().p_6()
 }
 
+fn render_about() -> AnyElement {
+    let line = |text: &'static str| {
+        div()
+            .text_size(px(12.))
+            .text_color(theme::text_muted())
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1p5()
+        .p_6()
+        .child(crate::art::hero(0.))
+        .child(
+            div()
+                .mt_3()
+                .font_family(theme::FONT_DISPLAY)
+                .text_size(px(26.))
+                .child("Mirage"),
+        )
+        .child(line(concat!("Version ", env!("CARGO_PKG_VERSION"))))
+        .child(line("C code by the decompiler of Ghidra"))
+        .into_any_element()
+}
+
 /// The guide in `docs/`, so that what is on the web and what is in the app never disagree.
 fn render_guide(window: &Window) -> AnyElement {
     let text = include_str!("../../../../docs/getting-started.md");
@@ -797,7 +839,7 @@ fn render_guide(window: &Window) -> AnyElement {
                 .child(b[3..].to_string()),
             b if b.starts_with("```") => div()
                 .p_3()
-                .rounded(px(11.))
+                .rounded_md()
                 .bg(theme::bg_elevated())
                 .font_family(theme::FONT_MONO)
                 .text_size(px(12.))

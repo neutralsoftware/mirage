@@ -123,6 +123,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .bg(theme::bg_panel())
             .child(
                 div()
                     .max_w(px(980.))

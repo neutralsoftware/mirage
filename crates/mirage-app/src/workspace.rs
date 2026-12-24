@@ -8,12 +8,13 @@ mod code;
 mod debug;
 mod dialog;
 mod find;
-mod glass;
 mod graph;
 mod hex;
 mod inspector;
+pub mod menubar;
 mod overview;
 mod palette;
+mod parts;
 mod patch;
 mod picker;
 mod processor;
@@ -230,6 +231,7 @@ pub struct Workspace {
     band: band::Band,
     exporting: Option<(usize, usize)>,
     settling: Settling,
+    menu_bar_shown: menubar::MenuBar,
 }
 
 /// A small program with debug information, built from `shop.c`.
@@ -294,6 +296,7 @@ impl Workspace {
             band: band::Band::default(),
             exporting: None,
             settling: Settling::default(),
+            menu_bar_shown: menubar::MenuBar::default(),
         };
         crate::command::set_vim(this.settings.vim);
         #[cfg(debug_assertions)]
@@ -1178,7 +1181,7 @@ impl Workspace {
     pub fn can(&self, command: Command) -> bool {
         use Command::*;
         match command {
-            Open | Palette | Settings | Shortcuts | Guide => true,
+            Open | Palette | Settings | Shortcuts | Guide | About => true,
             Back => !self.back.is_empty(),
             Forward => !self.forward.is_empty(),
             CopyCode | CopyListing | CopyGraph | Refresh | Retype | ExportListing | ToggleGraph => {
@@ -1358,6 +1361,7 @@ impl Workspace {
             }
             Command::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Command::Guide => self.dialog = Some(Dialog::Guide),
+            Command::About => self.dialog = Some(Dialog::About),
         }
         cx.notify();
     }
@@ -1480,8 +1484,11 @@ impl Workspace {
         });
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        if menubar::is_ours(&event.keystroke) {
+            cx.stop_propagation();
+        }
         if self.opening.is_some() {
             return;
         }
@@ -1523,8 +1530,9 @@ impl Workspace {
             self.run(command, cx);
         } else if key == "escape" {
             self.selection = None;
+        } else if key == "c" && event.keystroke.modifiers.secondary() {
+            self.run(Command::CopyName, cx);
         }
-        let _ = window;
     }
 
     /// Typing in the filter of a list. The arrow keys move through the list meanwhile.
@@ -1736,26 +1744,19 @@ impl Workspace {
         div()
             .id(("divider", divider as usize))
             .flex_none()
-            .w(gpui::px(if divider == Divider::Split {
-                1.
-            } else {
-                glass::GAP
-            }))
+            .w(gpui::px(1.))
             .h_full()
-            .when(divider == Divider::Split, |el| {
-                el.bg(theme::border_subtle())
-            })
+            .bg(theme::border_subtle())
             .child(
                 // Easier to grab than the line looks.
                 div()
                     .id("grip")
                     .relative()
-                    .left(gpui::px(if divider == Divider::Split { -3. } else { 0. }))
-                    .w(gpui::px(glass::GAP))
+                    .left(gpui::px(-3.))
+                    .w(gpui::px(7.))
                     .h_full()
-                    .rounded_full()
                     .cursor_col_resize()
-                    .hover(|s| s.bg(theme::border_accent()).opacity(0.4))
+                    .hover(|s| s.bg(theme::border_accent()).opacity(0.5))
                     .on_drag(divider, |_, _, _, cx| cx.new(|_| Empty)),
             )
     }
@@ -1804,9 +1805,9 @@ impl Open {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::apply(self.settings.appearance, window.appearance());
+        self.update_menu_bar(cx);
         let has_project = self.project.is_some();
-        div()
-            .id("workspace")
+        Self::with_menu_bar(div().id("workspace"), cx)
             .relative()
             .size_full()
             .flex()
@@ -1825,7 +1826,7 @@ impl Render for Workspace {
             .child(self.render_titlebar(window, cx))
             .when(!has_project, |el| el.child(self.render_start(window, cx)))
             .when(has_project, |el| {
-                el.child(self.render_tabs(cx))
+                el.when(!menubar::is_native(), |el| el.child(self.render_tabs(cx)))
                     .child(self.render_band(cx))
                     .child(self.render_body(window, cx))
                     .child(self.render_status(cx))

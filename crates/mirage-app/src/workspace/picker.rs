@@ -2,7 +2,7 @@
 
 use gpui::{AnyElement, Context, FontWeight, KeyDownEvent, ScrollHandle, div, prelude::*, px};
 
-use super::{Pane, Side, Workspace, glass};
+use super::{Pane, Side, Workspace, parts};
 use crate::agent::{Model, Provider, Status};
 use crate::input::Input;
 use crate::theme;
@@ -234,7 +234,7 @@ impl Workspace {
                 Some(_) => Some(theme::warn_fg()),
                 None => None,
             };
-            glass::choice(("maker", n), n == provider)
+            parts::choice(("maker", n), n == provider)
                 .children(dot.map(|color| div().size(px(5.)).rounded_full().bg(color)))
                 .child(who.name())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -260,7 +260,7 @@ impl Workspace {
                 .gap_2()
                 .px_2p5()
                 .py_1()
-                .rounded(px(11.))
+                .rounded_md()
                 .cursor_pointer()
                 .when(is_selected, |el| el.bg(theme::bg_active_pill()))
                 .hover(|s| s.bg(theme::bg_hover()))
@@ -285,7 +285,7 @@ impl Workspace {
                         }),
                 )
                 .when(is_chosen, |el| {
-                    el.child(div().flex_none().text_color(theme::here()).child("✓"))
+                    el.child(div().flex_none().text_color(theme::accent()).child("✓"))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.choose_model(model.clone());
@@ -311,10 +311,9 @@ impl Workspace {
                         .child("Effort"),
                 )
                 .children(all.map(|(n, effort)| {
-                    glass::choice(("effort", n), *current == effort)
+                    parts::choice(("effort", n), *current == effort)
                         .h(px(22.))
                         .px_1p5()
-                        .text_size(px(11.5))
                         .child(effort_label(&effort).to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settings.efforts[provider] = effort.clone();
@@ -353,7 +352,7 @@ impl Workspace {
                     .children(rows),
             )
             .children(efforts);
-        let sheet = glass::sheet("models-sheet", width, content);
+        let sheet = parts::sheet("models-sheet", width, content);
         Some(
             sheet
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {

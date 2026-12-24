@@ -3,7 +3,6 @@
 use gpui::{Context, FontWeight, KeyDownEvent, Window, div, prelude::*, px};
 
 use super::Workspace;
-use super::glass;
 use super::text::{key_cap, shorten_path};
 use crate::art;
 use crate::command::{Command, for_key};
@@ -111,6 +110,11 @@ impl Workspace {
             .w_full()
             .flex()
             .flex_col()
+            .rounded_xl()
+            .overflow_hidden()
+            .bg(theme::bg_panel())
+            .border_1()
+            .border_color(theme::border_subtle())
             .children(shown)
             .when(nothing, |el| {
                 el.child(
@@ -158,10 +162,10 @@ impl Workspace {
                             .pl_4()
                             .pr_1p5()
                             .rounded_full()
-                            .bg(theme::sheet_frame())
+                            .bg(theme::bg_panel())
                             .border_1()
-                            .border_color(theme::glass_edge())
-                            .shadow_md()
+                            .border_color(theme::border_accent())
+                            .shadow_sm()
                             .text_size(px(14.))
                             .child(
                                 self.start
@@ -169,28 +173,34 @@ impl Workspace {
                                     .render("Search projects or paste a path", true),
                             )
                             .child(
-                                glass::metal_label(
-                                    "open",
-                                    time as f32 / 9000.,
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .text_size(px(13.))
-                                        .child("Open program")
-                                        .child(
-                                            div()
-                                                .opacity(0.6)
-                                                .text_size(px(12.))
-                                                .child(Command::Open.keys()),
-                                        ),
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.run(Command::Open, cx)),
-                                ),
+                                div()
+                                    .id("open")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(32.))
+                                    .px_3p5()
+                                    .rounded_full()
+                                    .bg(theme::accent())
+                                    .text_color(theme::accent_ink())
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.86))
+                                    .child("Open program")
+                                    .child(
+                                        div()
+                                            .opacity(0.6)
+                                            .text_size(px(12.))
+                                            .child(Command::Open.keys()),
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.run(Command::Open, cx)),
+                                    ),
                             ),
                     )
-                    .child(glass::pane(list).h_auto())
+                    .child(list)
                     .child(
                         div()
                             .flex()
@@ -277,7 +287,7 @@ impl Workspace {
                     .justify_center()
                     .w(px(50.))
                     .h(px(34.))
-                    .rounded(px(10.))
+                    .rounded_md()
                     .bg(theme::bg_elevated())
                     .font_family(theme::FONT_MONO)
                     .text_size(px(11.))

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::text::{caption, key_cap};
-use super::{Layout, Pane, Side, View, Workspace, glass};
+use super::{Layout, Pane, Side, View, Workspace, parts};
 use crate::agent::{self, Event, Request, Run, Status};
 use crate::art;
 use crate::command::Command;
@@ -429,8 +429,7 @@ impl Workspace {
         let Some(project) = &self.project else {
             return div().into_any_element();
         };
-        let quiet =
-            |id: &'static str, label: &'static str| glass::choice(id, false).px_2().child(label);
+        let quiet = |id: &'static str, label: &'static str| parts::choice(id, false).child(label);
         let provider = self.settings.provider();
         let messages = &self.chat.transcript.messages;
         let header = div()
@@ -489,10 +488,10 @@ impl Workspace {
                         )),
                 )
                 .children(QUESTIONS.iter().enumerate().map(|(n, &(title, question))| {
-                    glass::button(("question", n), title)
-                        .h(px(32.))
+                    parts::button(("question", n), title)
+                        .h(px(30.))
                         .justify_start()
-                        .px_4()
+                        .px_3()
                         .text_size(px(12.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ask(question.into(), cx);
@@ -545,9 +544,9 @@ impl Workspace {
                         .mx_2()
                         .mb_2()
                         .h(px(34.))
-                        .pl_4()
+                        .pl_3()
                         .pr_1()
-                        .rounded_full()
+                        .rounded_md()
                         .bg(theme::bg_elevated())
                         .text_size(px(12.))
                         .child(div().flex_1().child(format!(
@@ -584,45 +583,26 @@ impl Workspace {
 
     /// The box with the question, who will answer it, and the button that sends it.
     fn render_question(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        const ROUND: f32 = 27.;
         let provider = self.settings.provider();
-        let round = |mark: AnyElement| {
-            div()
-                .size(px(ROUND))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(mark)
-        };
         let send = match self.chat.is_busy() {
-            true => {
-                let square = div().size(px(9.)).rounded(px(2.)).bg(gpui::rgb(0xF5F5F5));
-                let turn = art::turn();
-                glass::metal("stop-agent", turn, round(square.into_any_element())).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.stop_agent(cx);
-                        cx.notify();
-                    }),
-                )
-            }
-            false => {
-                let arrow = div().text_size(px(15.)).child("↑").into_any_element();
-                glass::metal("send", 0., round(arrow))
-                    .when(self.chat.input.is_empty(), |el| el.opacity(0.55))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.pane = Pane::Chat;
-                        this.send(cx);
-                        cx.notify();
-                    }))
-            }
+            true => parts::button("stop-agent", "Stop").on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.stop_agent(cx);
+                cx.notify();
+            })),
+            false => parts::primary("send", "Send")
+                .when(self.chat.input.is_empty(), |el| el.opacity(0.5))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.pane = Pane::Chat;
+                    this.send(cx);
+                    cx.notify();
+                })),
         };
         let is_open = self.picker.is_some();
-        let model = glass::choice("pick-model", is_open)
+        let model = parts::choice("pick-model", is_open)
             .min_w_0()
             .flex_shrink()
-            .border_color(theme::glass_edge())
             .child(div().flex_none().child(provider.name()))
             .child(
                 div()
@@ -634,9 +614,9 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(9.))
+                    .font_family(theme::FONT_MONO)
                     .text_color(theme::text_muted())
-                    .child(if is_open { "▾" } else { "▴" }),
+                    .child(if is_open { "↓" } else { "↑" }),
             )
             // Pressing the mouse anywhere closes the choice, so a click would open it again.
             .on_mouse_down(
@@ -653,7 +633,7 @@ impl Workspace {
         div()
             .id("chat-input")
             .p_2()
-            .rounded(px(18.))
+            .rounded_lg()
             .bg(theme::bg_field())
             .border_1()
             .border_color(match focused {

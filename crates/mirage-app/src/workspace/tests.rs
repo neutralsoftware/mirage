@@ -19,7 +19,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 /// A window with a copy of `shop.elf` open.
-fn open(
+pub fn open(
     cx: &mut TestAppContext,
     name: &str,
 ) -> (gpui::Entity<Workspace>, PathBuf, VisualTestContext) {

@@ -468,7 +468,7 @@ impl Workspace {
             .gap_1p5()
             .h(px(24.))
             .px_2()
-            .rounded_full()
+            .rounded_md()
             .bg(theme::bg_elevated())
             .text_size(px(11.5))
             .child(label)

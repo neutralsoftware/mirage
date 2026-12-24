@@ -3,7 +3,6 @@
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
 use mirage_core::{Address, EditEntry, EditKind, FunctionOrigin, TokenKind};
 
-use super::glass;
 use super::text::{caption, shorten};
 use super::{Pane, Side, View, Workspace};
 use crate::command::Command;
@@ -87,15 +86,17 @@ impl Workspace {
             .id("side")
             .flex()
             .flex_col()
-            .size_full()
-            .overflow_y_scroll();
-        let panel = match self.side {
+            .flex_none()
+            .w(px(self.side_width))
+            .h_full()
+            .overflow_y_scroll()
+            .bg(theme::bg_sidebar());
+        match self.side {
             Side::Chat => panel.child(self.render_chat(cx)),
             Side::Debug => panel.child(self.render_debug(cx)),
             Side::Proposals => panel.child(self.render_proposals(cx)),
             _ => panel.child(self.render_details(cx)),
-        };
-        glass::pane(panel).flex_none().w(px(self.side_width))
+        }
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> Div {
@@ -240,7 +241,7 @@ impl Workspace {
             .gap_1p5()
             .px_2()
             .py_0p5()
-            .rounded_full()
+            .rounded_md()
             .bg(theme::bg_elevated())
             .cursor_pointer()
             .text_size(px(11.5))
@@ -492,9 +493,20 @@ impl Workspace {
             _ if !entry.slot.is_empty() => Some(entry.slot.clone()),
             _ => entry.previous_value.clone(),
         };
-        let button = |name: &'static str, primary: bool| match primary {
-            true => glass::metal_label((name, id as usize), 0., name),
-            false => glass::button((name, id as usize), name).h(px(30.)),
+        let button = |name: &'static str, primary: bool| {
+            div()
+                .id((name, id as usize))
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .when(primary, |el| {
+                    el.bg(theme::accent()).text_color(theme::accent_ink())
+                })
+                .when(!primary, |el| el.bg(theme::bg_elevated()))
+                .hover(|s| s.opacity(0.85))
+                .child(name)
         };
         div()
             .flex()
@@ -503,8 +515,8 @@ impl Workspace {
             .mx_2()
             .mb_2()
             .p_3()
-            .rounded(px(14.))
-            .bg(theme::bg_field())
+            .rounded_lg()
+            .bg(theme::bg_panel())
             .border_1()
             .border_color(theme::border_subtle())
             .child(

@@ -60,6 +60,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
+                .bg(theme::bg_panel())
                 .text_color(theme::text_muted())
                 .child(text)
                 .into_any_element();
@@ -70,6 +71,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .flex()
+            .bg(theme::bg_panel())
             .when(listing, |el| {
                 let pane = self.render_listing(open.clone(), cx);
                 el.child(match code {

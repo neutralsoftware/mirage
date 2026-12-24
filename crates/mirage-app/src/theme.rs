@@ -47,36 +47,6 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
-fn veil(dark: f32, light: f32) -> Rgba {
-    Rgba {
-        a: if is_light() { light } else { dark },
-        ..hex_rgb(0xFFFFFF)
-    }
-}
-
-pub fn glass_top() -> Rgba {
-    veil(0.085, 0.9)
-}
-
-pub fn glass_bottom() -> Rgba {
-    veil(0.03, 0.5)
-}
-
-pub fn glass_edge() -> Rgba {
-    match is_light() {
-        true => Rgba {
-            a: 0.12,
-            ..hex_rgb(0x1E1E1E)
-        },
-        false => veil(0.12, 0.),
-    }
-}
-
-/// The frame of what lies above everything else.
-pub fn sheet_frame() -> Rgba {
-    hex_rgb(if is_light() { 0xF2F2F2 } else { 0x212121 })
-}
-
 const fn hex_rgb(hex: u32) -> Rgba {
     Rgba {
         r: ((hex >> 16) & 0xFF) as f32 / 255.0,
@@ -87,21 +57,22 @@ const fn hex_rgb(hex: u32) -> Rgba {
 }
 
 macro_rules! palette {
-    ($($(#[$note:meta])* $name:ident: $dark:literal, $light:literal;)*) => {
-        $($(#[$note])* pub fn $name() -> Rgba {
+    ($($name:ident: $dark:literal, $light:literal;)*) => {
+        $(pub fn $name() -> Rgba {
             hex_rgb(if is_light() { $light } else { $dark })
         })*
     };
 }
 
 palette! {
-    bg_app:         0x0A0A0A, 0xE9E9E9;
-    bg_panel:       0x121212, 0xFCFCFC;
+    bg_app:         0x0E0E0E, 0xEFEFEF;
+    bg_titlebar:    0x141414, 0xFAFAFA;
+    bg_sidebar:     0x141414, 0xF6F6F6;
+    bg_panel:       0x111111, 0xFCFCFC;
     bg_field:       0x1A1A1A, 0xFFFFFF;
-    sheet_top:      0x1B1B1B, 0xFFFFFF;
-    bg_elevated:    0x232323, 0xE4E4E4;
-    bg_hover:       0x292929, 0xE1E1E1;
-    bg_active_pill: 0x363636, 0xD5D5D5;
+    bg_elevated:    0x212121, 0xE6E6E6;
+    bg_hover:       0x282828, 0xE2E2E2;
+    bg_active_pill: 0x353535, 0xD6D6D6;
 
     border_subtle:  0x282828, 0xDCDCDC;
     border_accent:  0x4A4A4A, 0xB5B5B5;
@@ -110,10 +81,10 @@ palette! {
     text_secondary: 0xB5B5B5, 0x4E4E4E;
     text_muted:     0x7E7E7E, 0x767676;
 
-    /// Marks the one place where the user is. The only color outside of code.
-    here:           0x3DDC97, 0x0A8F5B;
-    tick:           0x353535, 0xCFCFCF;
-    selection:      0x2C4A3D, 0xBFE3D2;
+    // The accent is ink, not a hue: near-white on dark, near-black on light.
+    accent:         0xF4F4F4, 0x1A1A1A;
+    accent_ink:     0x141414, 0xFBFBFB;
+    selection:      0x484848, 0xCACACA;
     row_selected:   0x242424, 0xE9E9E9;
     row_related:    0x1D1D1D, 0xF2F2F2;
     row_current:    0x3A3220, 0xF7EAC4;

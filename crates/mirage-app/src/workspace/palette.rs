@@ -3,7 +3,6 @@
 use gpui::{AnyElement, Context, KeyDownEvent, SharedString, div, prelude::*, px};
 use mirage_core::Address;
 
-use super::glass;
 use super::text::key_cap;
 use super::{View, Workspace};
 use crate::command::{Command, ENTRIES};
@@ -246,7 +245,7 @@ impl Workspace {
                     .h(px(32.))
                     .mx_1p5()
                     .px_2p5()
-                    .rounded(px(11.))
+                    .rounded_md()
                     .cursor_pointer()
                     .when(n == palette.index, |el| el.bg(theme::bg_active_pill()))
                     .hover(|s| s.bg(theme::bg_hover()))
@@ -294,7 +293,16 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
-        let content = div()
+        let card = div()
+            .id("palette")
+            .w(px(660.))
+            .rounded_xl()
+            .overflow_hidden()
+            .bg(theme::bg_panel())
+            .border_1()
+            .border_color(theme::border_accent())
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -322,8 +330,6 @@ impl Workspace {
                         .child("Nothing found"),
                 )
             }));
-        let card =
-            glass::sheet("palette", 670., content).on_click(|_, _, cx| cx.stop_propagation());
         Some(
             div()
                 .id("palette-backdrop")

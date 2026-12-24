@@ -10,7 +10,6 @@ use gpui::{
 use mirage_core::{Address, TextEncoding};
 
 use super::dialog::Prompt;
-use super::glass;
 use super::text::key_cap;
 use super::{Pane, View, Workspace};
 use crate::command::Command;
@@ -330,6 +329,7 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
+            .bg(theme::bg_panel())
             .child(
                 div()
                     .flex()
@@ -338,18 +338,26 @@ impl Workspace {
                     .gap_2()
                     .p_2()
                     .child(
-                        glass::field(filtering)
+                        div()
                             .id("table-filter")
+                            .flex()
                             .flex_1()
+                            .items_center()
                             .h(px(30.))
-                            .pl_3()
-                            .pr_1p5()
+                            .pl_2p5()
+                            .pr_1()
+                            .rounded_md()
+                            .bg(theme::bg_field())
+                            .border_1()
+                            .border_color(if filtering {
+                                theme::text_muted()
+                            } else {
+                                theme::border_subtle()
+                            })
                             .text_size(px(12.5))
                             .cursor_text()
                             .child(filter.render(format!("Filter {title}"), filtering))
-                            .when(!filtering && filter.is_empty(), |el| {
-                                el.child(key_cap("/").rounded_full())
-                            })
+                            .when(!filtering && filter.is_empty(), |el| el.child(key_cap("/")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pane = Pane::TableFilter;
                                 cx.notify();
@@ -441,7 +449,19 @@ impl Workspace {
         command: Command,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        glass::button(label, label)
+        div()
+            .id(label)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(30.))
+            .px_3()
+            .rounded_md()
+            .bg(theme::bg_elevated())
+            .cursor_pointer()
+            .text_size(px(12.))
+            .hover(|s| s.bg(theme::bg_active_pill()))
+            .child(label)
             .on_click(cx.listener(move |this, _, _, cx| this.run(command, cx)))
     }
 

@@ -173,9 +173,12 @@ impl Workspace {
             .id("band")
             .flex_none()
             .w_full()
-            .h(px(21.))
-            .px_5()
-            .py(px(6.))
+            .h(px(15.))
+            .px_3()
+            .py(px(3.))
+            .bg(theme::bg_titlebar())
+            .border_b_1()
+            .border_color(theme::border_subtle())
             .cursor_pointer()
             .child(
                 canvas(
@@ -194,12 +197,12 @@ impl Workspace {
                             window.paint_quad(fill(bar(place.start, width), color));
                         }
                         for edge in &edges {
-                            window.paint_quad(fill(bar(*edge, px(1.)), theme::bg_app()));
+                            window.paint_quad(fill(bar(*edge, px(1.)), theme::bg_titlebar()));
                         }
                         for mark in &marks {
                             window.paint_quad(fill(bar(*mark, px(2.)), theme::breakpoint()));
                         }
-                        let places = [(here, theme::here()), (current, theme::warn_fg())];
+                        let places = [(here, theme::accent()), (current, theme::warn_fg())];
                         for (place, color) in places {
                             let Some(place) = place else { continue };
                             let mut mark = bar(place, px(3.));

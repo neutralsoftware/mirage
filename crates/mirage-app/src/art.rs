@@ -202,12 +202,6 @@ pub fn spinner() -> &'static str {
     ["|", "/", "-", "\\"][frame % 4]
 }
 
-/// Where the light stands on something that turns around every three seconds, from 0 to 1.
-pub fn turn() -> f32 {
-    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    time.map_or(0., |d| (d.as_millis() % 3000) as f32 / 3000.)
-}
-
 /// A block of light travelling through a bar, for work of unknown length.
 pub fn progress(frame: usize, width: usize) -> String {
     let at = frame % (width + 8);

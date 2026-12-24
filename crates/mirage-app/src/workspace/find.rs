@@ -10,7 +10,7 @@ use gpui::{
 use mirage_core::search::{Found, Hit, How, Query, Scope, Searcher};
 
 use super::text::key_cap;
-use super::{Pane, View, Workspace, glass};
+use super::{Pane, View, Workspace, parts};
 use crate::art;
 use crate::command::Command;
 use crate::input::Input;
@@ -324,6 +324,7 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
+            .bg(theme::bg_panel())
             .child(match has_results && self.pane != Pane::Find {
                 true => self.render_folded(cx).into_any_element(),
                 false => self.render_query(cx).into_any_element(),
@@ -350,13 +351,13 @@ impl Workspace {
         let scopes = Scope::ALL.into_iter().filter(|s| find.scopes.contains(s));
         let scopes: Vec<&str> = scopes.map(Scope::label).collect();
         let button = match find.is_busy() {
-            true => glass::button("stop-search", "Stop").on_click(cx.listener(|this, _, _, cx| {
+            true => parts::button("stop-search", "Stop").on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.stop_search();
                 cx.notify();
             })),
             false => {
-                glass::button("edit-search", "Change").on_click(cx.listener(|this, _, _, cx| {
+                parts::button("edit-search", "Change").on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.pane = Pane::Find;
                     cx.notify();
@@ -368,13 +369,13 @@ impl Workspace {
             .flex_none()
             .m_3()
             .mb_1()
-            .pl_4()
+            .pl_3()
             .pr_1p5()
-            .h(px(38.))
+            .h(px(36.))
             .flex()
             .items_center()
             .gap_3()
-            .rounded_full()
+            .rounded_md()
             .bg(theme::bg_field())
             .border_1()
             .border_color(theme::border_subtle())
@@ -410,9 +411,7 @@ impl Workspace {
         let is_focused = self.pane == Pane::Find;
         let scopes = Scope::ALL.into_iter().map(|scope| {
             let is_active = find.scopes.contains(&scope);
-            glass::choice(("scope", scope as usize), is_active)
-                .h(px(22.))
-                .text_size(px(11.5))
+            parts::check(("scope", scope as usize), is_active)
                 .child(scope.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let scopes = &mut this.find.scopes;
@@ -433,9 +432,7 @@ impl Workspace {
             (How::Regex, "Regex"),
         ];
         let ways = ways.into_iter().map(|(how, label)| {
-            glass::choice(label, find.how == how)
-                .h(px(22.))
-                .text_size(px(11.5))
+            parts::radio(label, find.how == how)
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.find.how = how;
@@ -444,20 +441,15 @@ impl Workspace {
                     cx.notify();
                 }))
         });
-        let case = glass::choice("case", find.is_case_sensitive)
-            .h(px(22.))
-            .text_size(px(11.5))
-            .child("Aa")
+        let case = parts::check("case", find.is_case_sensitive)
+            .child("Match case")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.find.is_case_sensitive ^= true;
                 cx.stop_propagation();
                 cx.notify();
             }));
         let quiet = |id: &'static str, label: &'static str| {
-            glass::choice(id, false)
-                .h(px(22.))
-                .text_size(px(11.5))
-                .child(label)
+            parts::choice(id, false).h(px(20.)).child(label)
         };
         div()
             .id("find-input")
@@ -468,7 +460,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2p5()
-            .rounded(px(16.))
+            .rounded_md()
             .bg(theme::bg_field())
             .border_1()
             .border_color(match (&find.problem, is_focused) {
@@ -512,17 +504,17 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().flex().flex_wrap().gap_0p5().children(scopes))
+                            .child(div().flex().flex_wrap().gap_x_3().children(scopes))
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
                                     .items_center()
-                                    .gap_0p5()
+                                    .gap_x_3()
                                     .children(ways)
-                                    .child(div().mx_1().child(glass::separator()))
+                                    .child(parts::rule())
                                     .child(case)
-                                    .child(div().mx_1().child(glass::separator()))
+                                    .child(parts::rule())
                                     .child(quiet("terms-file", "From a file…").on_click(
                                         cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
@@ -532,14 +524,14 @@ impl Workspace {
                             ),
                     )
                     .child(match find.is_busy() {
-                        true => glass::button("stop-search", "Stop")
+                        true => parts::button("stop-search", "Stop")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.stop_search();
                                 cx.notify();
                             }))
                             .into_any_element(),
-                        false => glass::metal_label("start-search", 0., "Search")
+                        false => parts::primary("start-search", "Search")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.search(cx);
@@ -566,10 +558,7 @@ impl Workspace {
             }
         });
         let action = |id: &'static str, label: &'static str| {
-            glass::choice(id, false)
-                .h(px(22.))
-                .text_size(px(11.5))
-                .child(label)
+            parts::choice(id, false).h(px(20.)).child(label)
         };
         let kept = find.found.hits.len();
         let total = find.found.count(None, None);
@@ -632,7 +621,6 @@ impl Workspace {
         let all = std::iter::once((None, "All".to_string()));
         let each = find.terms.iter().cloned().enumerate();
         let rows = all.chain(each.map(|(n, term)| (Some(n), term)));
-        let current = find.only.map_or(0, |n| n + 1);
         let rows = rows.enumerate().map(|(row, (term, label))| {
             let count = find.found.count(term, None);
             let is_active = find.only == term;
@@ -642,7 +630,7 @@ impl Workspace {
                 .items_center()
                 .gap_2()
                 .h(px(24.))
-                .pr_3()
+                .px_3()
                 .cursor_pointer()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.5))
@@ -652,7 +640,12 @@ impl Workspace {
                     _ => theme::text_secondary(),
                 })
                 .hover(|s| s.text_color(theme::text_primary()))
-                .child(glass::ticks(Some(current.abs_diff(row)), count > 0, 24.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(10.))
+                        .child(if is_active { "›" } else { "" }),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .child(
                     div()

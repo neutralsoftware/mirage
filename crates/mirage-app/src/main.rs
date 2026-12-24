@@ -24,15 +24,13 @@ mod workspace;
 use std::path::PathBuf;
 
 use gpui::{
-    App, Application, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions,
-    point, prelude::*, px, size,
+    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px,
+    size,
 };
 use mirage_core::AnalysisEngine;
 
 use crate::worker::WorkerHandle;
 use crate::workspace::Workspace;
-
-actions!(mirage, [Quit]);
 
 fn parse_args() -> (Option<PathBuf>, Option<PathBuf>) {
     let mut args = std::env::args().skip(1);
@@ -80,8 +78,7 @@ fn application_run(
         if let Err(err) = theme::load_fonts(cx) {
             eprintln!("could not load the bundled fonts: {err:#}");
         }
-        cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        workspace::menubar::setup(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -102,7 +99,7 @@ fn application_run(
                 titlebar: Some(TitlebarOptions {
                     title: Some("Mirage".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.0), px(16.0))),
+                    traffic_light_position: Some(point(px(14.0), px(13.0))),
                 }),
                 ..Default::default()
             },
