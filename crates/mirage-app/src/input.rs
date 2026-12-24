@@ -13,6 +13,8 @@ pub struct Input {
     /// Byte offset of the caret.
     caret: usize,
     all_selected: bool,
+    /// Line breaks stay when text is pasted, and the arrow keys move between lines.
+    has_lines: bool,
 }
 
 impl Input {
@@ -22,7 +24,20 @@ impl Input {
             caret: text.len(),
             all_selected: !text.is_empty(),
             text,
+            has_lines: false,
         }
+    }
+
+    /// Text that can have more than one line.
+    pub fn lines() -> Self {
+        Self {
+            has_lines: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.all_selected = !self.text.is_empty();
     }
 
     pub fn text(&self) -> &str {
@@ -34,7 +49,10 @@ impl Input {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            has_lines: self.has_lines,
+            ..Self::default()
+        };
     }
 
     pub fn insert(&mut self, text: &str) {
@@ -94,6 +112,22 @@ impl Input {
             } else {
                 self.next()
             }),
+            "up" | "down" if self.has_lines => {
+                let line_start = |at: usize| self.text[..at].rfind('\n').map_or(0, |n| n + 1);
+                let start = line_start(self.caret);
+                let column = self.text[start..self.caret].chars().count();
+                let other = match key {
+                    "up" if start == 0 => return self.go(0),
+                    "up" => line_start(start - 1),
+                    _ => match self.text[self.caret..].find('\n') {
+                        Some(end) => self.caret + end + 1,
+                        None => return self.go(self.text.len()),
+                    },
+                };
+                let line = self.text[other..].split('\n').next().unwrap_or_default();
+                let ahead: usize = line.chars().take(column).map(char::len_utf8).sum();
+                self.move_to(other + ahead);
+            }
             "home" => self.move_to(0),
             "end" => self.move_to(self.text.len()),
             "a" if command => self.all_selected = !self.text.is_empty(),
@@ -105,8 +139,11 @@ impl Input {
             }
             "v" if command => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    self.insert(&line);
+                    let text = match self.has_lines {
+                        true => text.replace("\r\n", "\n").trim_end().to_string(),
+                        false => text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    };
+                    self.insert(&text);
                 }
             }
             _ if mods.platform || (mods.control && !mods.alt) => return false,
@@ -115,6 +152,11 @@ impl Input {
                 _ => return false,
             },
         }
+        true
+    }
+
+    fn go(&mut self, caret: usize) -> bool {
+        self.move_to(caret);
         true
     }
 

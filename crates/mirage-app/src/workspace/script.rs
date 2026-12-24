@@ -50,8 +50,23 @@ pub fn start(window: &mut Window, cx: &mut Context<Workspace>) {
             if let Some((width, height)) = step.strip_prefix("size:").and_then(|s| numbers(s, 'x'))
             {
                 wanted.set(size(width, height));
-            } else {
-                match Keystroke::parse(step) {
+                continue;
+            }
+            // `text:a\sb\nc` types two lines.
+            let keys: Vec<String> = match step.strip_prefix("text:") {
+                Some(text) => {
+                    let text = text.replace("\\n", "\n").replace("\\s", " ");
+                    let key = |c| match c {
+                        '\n' => "shift-enter".to_string(),
+                        ' ' => "space".to_string(),
+                        c => c.to_string(),
+                    };
+                    text.chars().map(key).collect()
+                }
+                None => vec![step.to_string()],
+            };
+            for key in keys {
+                match Keystroke::parse(&key) {
                     Ok(key) => {
                         let key = key.with_simulated_ime();
                         let _ = cx.update(|window, cx| window.dispatch_keystroke(key, cx));

@@ -23,6 +23,7 @@ enum Action {
     Run(Command),
     Go(Address),
     Type(String),
+    Find(String),
 }
 
 struct Hit {
@@ -76,15 +77,18 @@ impl Workspace {
         match action {
             Some(Action::Run(command)) => self.run(command, cx),
             Some(Action::Go(address)) => self.go_to(address, cx),
-            Some(Action::Type(name)) => {
-                self.show(View::Types, cx);
-                let table = self.table();
-                table.filter = Input::new(name);
-                table.selected = 0;
-                table.update();
-            }
+            Some(Action::Type(name)) => self.show_type(name, cx),
+            Some(Action::Find(text)) => self.search_for(&text, cx),
             None => {}
         }
+    }
+
+    pub(super) fn show_type(&mut self, name: String, cx: &mut Context<Self>) {
+        self.show(View::Types, cx);
+        let table = self.table();
+        table.filter = Input::new(name);
+        table.selected = 0;
+        table.update();
     }
 
     fn hits(&self) -> Vec<Hit> {
@@ -206,6 +210,15 @@ impl Workspace {
         let limit = if out.is_empty() { LIMIT } else { 6 };
         out.extend(commands.into_iter().take(limit).map(|(_, hit)| hit));
         out.truncate(LIMIT);
+        if self.project.is_some() && !query.is_empty() {
+            out.push(Hit {
+                group: "SEARCH",
+                title: format!("Look for “{query}” in all code, text and names").into(),
+                detail: "".into(),
+                keys: String::new(),
+                action: Action::Find(query.to_string()),
+            });
+        }
         out
     }
 

@@ -194,6 +194,14 @@ fn describe(tool: &str, arguments: &Value, project: &Project) -> (String, Option
         "propose_declaration" => "Suggested a C type".into(),
         "propose_patch" => format!("Suggested other bytes at {place}"),
         "find_bytes" => format!("Searched for {}", given("pattern")),
+        "search" => {
+            let terms = arguments["terms"].as_array().into_iter().flatten();
+            let terms: Vec<&str> = terms.filter_map(Value::as_str).collect();
+            match terms.len() {
+                0..4 => format!("Searched for {}", terms.join(", ")),
+                n => format!("Searched for {} and {} more", terms[..2].join(", "), n - 2),
+            }
+        }
         other => other.replace('_', " "),
     };
     (text, address)

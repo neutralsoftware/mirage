@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Serialize, de::DeserializeOwned};
 
+use mirage_core::search::{Found, Index, Searcher};
 use mirage_core::{
     Address, AnalysisEngine, BinaryInfo, CallGraph, CoreError, DataModel, DataSymbol,
     Decompilation, EditEntry, EditKind, EditSource, ExportInfo, FlowGraph, FunctionInfo,
@@ -114,6 +115,7 @@ impl WorkerHandle {
                     db: None,
                     problems: Vec::new(),
                     settling: shared,
+                    index: None,
                 };
                 while let Some(job) = worker.next_job(&queue) {
                     job(&mut worker);
@@ -241,6 +243,53 @@ impl WorkerHandle {
         self.run(move |worker| worker.engine.find_bytes(&pattern, limit).map_err(text))
     }
 
+    /// Looks everywhere except in the code. Returns the functions that are left to look at.
+    pub fn search(&self, searcher: Arc<Searcher>) -> Result<(Found, Vec<Address>), String> {
+        self.run(move |worker| {
+            let annotations = worker.edits()?.annotations;
+            let engine = worker.engine.as_ref();
+            let index = match worker.index.take() {
+                Some(index) => index,
+                None => Index::new(engine, &annotations).map_err(text)?,
+            };
+            let found = searcher.program(engine, &annotations, &index).map_err(text);
+            let functions = match searcher.is_slow() {
+                true => index.functions().collect(),
+                false => Vec::new(),
+            };
+            worker.index = Some(index);
+            Ok((found?, functions))
+        })
+    }
+
+    /// Looks at some of the functions from `next` on. Returns the first one that is left.
+    pub fn search_functions(
+        &self,
+        searcher: Arc<Searcher>,
+        functions: Arc<Vec<Address>>,
+        next: usize,
+    ) -> Result<(Found, usize), String> {
+        self.run(move |worker| {
+            let engine = worker.engine.as_ref();
+            let mut index = match worker.index.take() {
+                Some(index) => index,
+                // Something was renamed in the meantime.
+                None => {
+                    let annotations = worker.edits()?.annotations;
+                    Index::new(engine, &annotations).map_err(text)?
+                }
+            };
+            let (start, mut next) = (Instant::now(), next);
+            let mut found = Found::default();
+            while next < functions.len() && start.elapsed() < 2 * SLICE {
+                found.extend(searcher.function(engine, &mut index, functions[next]));
+                next += 1;
+            }
+            worker.index = Some(index);
+            Ok((found, next))
+        })
+    }
+
     /// Writes a copy of the program with all changed bytes.
     pub fn save_patched(&self, to: PathBuf) -> Result<(), String> {
         self.run(move |worker| {
@@ -358,6 +407,8 @@ struct Worker {
     /// Edits the engine reported as unusable last time.
     problems: Vec<String>,
     settling: Arc<Mutex<Settling>>,
+    /// What searches have read. It is dropped when names or types change.
+    index: Option<Index>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -386,11 +437,14 @@ impl Worker {
         }
     }
 
-    fn settle(&self, time: Duration) {
+    fn settle(&mut self, time: Duration) {
         // An analysis that fails does not get better by trying again.
         let progress = self.engine.settle(time).unwrap_or_default();
         let mut settling = lock(&self.settling);
-        settling.rounds += usize::from(progress.is_done() && !settling.progress.is_done());
+        if progress.is_done() && !settling.progress.is_done() {
+            settling.rounds += 1;
+            self.index = None;
+        }
         settling.progress = progress;
     }
 
@@ -504,6 +558,7 @@ impl Worker {
     /// Makes the engine reflect the accepted edits. Returns those it cannot use.
     fn sync(&mut self) -> Result<Vec<String>, String> {
         let annotations = self.edits()?.annotations;
+        self.index = None;
         self.problems = self.engine.apply_annotations(&annotations).map_err(text)?;
         self.unsettle();
         Ok(self.problems.clone())

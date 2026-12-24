@@ -7,6 +7,7 @@ mod chrome;
 mod code;
 mod debug;
 mod dialog;
+mod find;
 mod glass;
 mod graph;
 mod hex;
@@ -59,6 +60,7 @@ pub enum View {
     Graph,
     Calls,
     Hex,
+    Find,
     Strings,
     Imports,
     Exports,
@@ -68,12 +70,13 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 11] = [
+    pub const ALL: [View; 12] = [
         View::Overview,
         View::Code,
         View::Graph,
         View::Calls,
         View::Hex,
+        View::Find,
         View::Strings,
         View::Imports,
         View::Exports,
@@ -114,6 +117,8 @@ pub enum Pane {
     TableFilter,
     /// The question to the agent.
     Chat,
+    /// What to look for in the whole program.
+    Find,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +215,7 @@ pub struct Workspace {
     /// The function and block that the graph was last moved to.
     graph_shown: Option<(Address, usize)>,
     calls: calls::Calls,
+    find: find::Find,
 
     palette: Option<Palette>,
     dialog: Option<Dialog>,
@@ -274,6 +280,7 @@ impl Workspace {
             graph_scroll: UniformListScrollHandle::new(),
             graph_shown: None,
             calls: calls::Calls::default(),
+            find: find::Find::default(),
             palette: None,
             dialog: None,
             menu: None,
@@ -332,6 +339,7 @@ impl Workspace {
                     let is_busy = this.opening.is_some()
                         || this.chat.is_busy()
                         || this.exporting.is_some()
+                        || this.find.is_busy()
                         || this.pending.is_some();
                     let shimmers = this.project.is_none() && window.is_window_active();
                     let fades = this
@@ -642,6 +650,7 @@ impl Workspace {
         self.sidebar = Sidebar::default();
         self.tables = Tables::default();
         self.hex = Hex::default();
+        self.find = find::Find::default();
         self.restore_debug(cx);
         self.pane = Pane::Functions;
         self.view = if start.is_some() {
@@ -980,7 +989,7 @@ impl Workspace {
             self.hex.reveal(place.address, project);
         }
         self.pane = match place.view {
-            view if view.is_table() || view == View::Hex => Pane::Main,
+            view if view.is_table() || matches!(view, View::Hex | View::Find) => Pane::Main,
             _ => Pane::Functions,
         };
         cx.notify();
@@ -1287,6 +1296,7 @@ impl Workspace {
                     self.copy(open.graph().to_string(), "the graph", cx);
                 }
             }
+            Command::Show(View::Find) => self.show_find(cx),
             Command::Show(view) => self.show(view, cx),
             Command::ToggleGraph => {
                 let view = if self.view == View::Graph {
@@ -1325,9 +1335,10 @@ impl Workspace {
                 };
             }
             Command::Filter => {
-                self.pane = match self.view.is_table() {
-                    true => Pane::TableFilter,
-                    false => {
+                self.pane = match self.view {
+                    View::Find => Pane::Find,
+                    view if view.is_table() => Pane::TableFilter,
+                    _ => {
                         self.show_sidebar = true;
                         Pane::FunctionFilter
                     }
@@ -1364,6 +1375,9 @@ impl Workspace {
     fn follow(&mut self, cx: &mut Context<Self>) {
         if self.view.is_table() {
             return self.follow_row(cx);
+        }
+        if self.view == View::Find && self.pane != Pane::Functions {
+            return self.follow_hit(cx);
         }
         let target = match self.selection.as_ref().and_then(|s| s.target) {
             Some(target) if matches!(self.pane, Pane::Code | Pane::Listing | Pane::Main) => {
@@ -1488,6 +1502,10 @@ impl Workspace {
             if self.side == Side::Chat && self.chat_key(event, cx) {
                 return;
             }
+        } else if self.pane == Pane::Find && self.view == View::Find {
+            if self.find_key(event, cx) {
+                return;
+            }
         } else if self.pane == Pane::FunctionFilter || self.pane == Pane::TableFilter {
             if self.filter_key(event, cx) {
                 return;
@@ -1607,6 +1625,7 @@ impl Workspace {
                 let row = moved(table.selected, table.visible.len());
                 self.select_row(row, cx);
             }
+            _ if self.view == View::Find => self.step_hit(by),
             _ if self.view == View::Hex => {
                 let bytes = by.clamp(-0x1000_0000, 0x1000_0000) as i64 * 16;
                 let address = self.address.saturating_add_signed(bytes);

@@ -386,7 +386,7 @@ fn bytes_are_found_and_changed(cx: &mut TestAppContext) {
     window.run_until_parked();
     assert_eq!(bytes(&view, window), before);
 
-    window.simulate_keystrokes("secondary-shift-f");
+    window.simulate_keystrokes("alt-b");
     window.simulate_input("ff ff ??");
     window.simulate_keystrokes("enter");
     window.run_until_parked();
@@ -502,4 +502,46 @@ fn debugs_an_emulated_board(cx: &mut TestAppContext) {
     view.read_with(window, |this, _| assert_eq!(this.view, View::Hex));
     window.simulate_keystrokes("shift-f5");
     wait_until(&view, window, |this| !this.debug.is_active());
+}
+
+#[gpui::test]
+fn many_things_are_looked_for_at_once(cx: &mut TestAppContext) {
+    let (view, _, mut window) = open(cx, "find");
+    let window = &mut window;
+    window.simulate_keystrokes("secondary-shift-f");
+    window.simulate_input("main");
+    window.simulate_keystrokes("shift-enter");
+    window.simulate_input("printf");
+    window.simulate_keystrokes("shift-enter");
+    window.simulate_input("nowhere");
+    view.read_with(window, |this, _| {
+        assert_eq!((this.view, this.pane), (View::Find, Pane::Find));
+        assert_eq!(this.find.input.text(), "main\nprintf\nnowhere");
+    });
+    window.simulate_keystrokes("enter");
+    for _ in 0..200 {
+        window.executor().advance_clock(Duration::from_millis(100));
+        window.run_until_parked();
+        if view.read_with(window, |this, _| !this.find.is_busy()) {
+            break;
+        }
+    }
+    let first = view.read_with(window, |this, _| {
+        assert!(!this.find.is_busy());
+        assert_eq!(this.pane, Pane::Main);
+        let count = |term| this.find.count(term);
+        assert!(count(0) > 0 && count(1) > 1, "{} {}", count(0), count(1));
+        assert_eq!(count(2), 0);
+        this.address
+    });
+    // The keys go through the results and open one.
+    window.simulate_keystrokes("down down down enter");
+    window.run_until_parked();
+    view.read_with(window, |this, _| {
+        assert_ne!(this.view, View::Find);
+        assert_ne!(this.address, first);
+    });
+    // The results are still there after going back.
+    window.simulate_keystrokes("alt-t escape");
+    view.read_with(window, |this, _| assert!(this.find.count(1) > 1));
 }

@@ -261,6 +261,7 @@ impl Workspace {
             View::Graph => self.render_graph(window, cx).into_any_element(),
             View::Calls => self.render_calls(cx).into_any_element(),
             View::Hex => self.render_hex(cx).into_any_element(),
+            View::Find => self.render_find(cx),
             _ => self.render_table(cx).into_any_element(),
         };
         div()
