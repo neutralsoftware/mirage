@@ -6,6 +6,7 @@ use gpui::{
 };
 use mirage_core::{Address, FunctionInfo, FunctionOrigin};
 
+use super::glass;
 use super::text::{key_cap, shorten};
 use super::{Pane, Workspace};
 use crate::command::Command;
@@ -126,32 +127,19 @@ impl Workspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filtering = self.pane == Pane::FunctionFilter;
         let count = self.sidebar.visible.len();
-        div()
+        let content = div()
             .flex()
             .flex_col()
-            .flex_none()
-            .w(px(self.sidebar_width))
-            .h_full()
-            .bg(theme::bg_sidebar())
+            .size_full()
             .child(
-                div()
+                glass::field(filtering)
                     .id("function-filter")
-                    .flex()
                     .flex_none()
-                    .items_center()
                     .h(px(30.))
                     .m_2()
                     .mb_1p5()
-                    .pl_2p5()
-                    .pr_1()
-                    .rounded_md()
-                    .bg(theme::bg_field())
-                    .border_1()
-                    .border_color(if filtering {
-                        theme::text_muted()
-                    } else {
-                        theme::border_subtle()
-                    })
+                    .pl_3()
+                    .pr_1p5()
                     .text_size(px(12.5))
                     .cursor_text()
                     .child(
@@ -160,7 +148,7 @@ impl Workspace {
                             .render(format!("Filter {count} functions"), filtering),
                     )
                     .when(!filtering && self.sidebar.filter.is_empty(), |el| {
-                        el.child(key_cap("/"))
+                        el.child(key_cap("/").rounded_full())
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pane = Pane::FunctionFilter;
@@ -177,19 +165,10 @@ impl Workspace {
                     ]
                     .map(|(kinds, label)| {
                         let active = self.sidebar.kinds == kinds;
-                        div()
-                            .id(label)
+                        glass::choice(label, active)
+                            .h(px(21.))
                             .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .cursor_pointer()
                             .text_size(px(11.5))
-                            .text_color(theme::text_muted())
-                            .when(active, |el| {
-                                el.bg(theme::bg_elevated())
-                                    .text_color(theme::text_primary())
-                            })
-                            .hover(|s| s.text_color(theme::text_primary()))
                             .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sidebar.kinds = kinds;
@@ -215,21 +194,32 @@ impl Workspace {
                     "functions",
                     count,
                     cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let current = this.shown_function();
+                        let current = current.zip(this.project.as_ref());
+                        let at = current.and_then(|(at, p)| this.sidebar.position(at, p));
                         range
-                            .filter_map(|row| this.render_function(row, cx))
+                            .filter_map(|row| this.render_function(row, at, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(self.sidebar.scroll.clone())
                 .flex_1()
-                .px_1p5()
+                .pr_1p5()
                 .pb_2(),
-            )
+            );
+        glass::pane(content).flex_none().w(px(self.sidebar_width))
+    }
+
+    /// The function on screen, or the one that is about to be.
+    fn shown_function(&self) -> Option<Address> {
+        let pending = self.pending.map(|(address, _)| address);
+        pending.or(self.open.as_ref().map(|open| open.function.address))
     }
 
     fn render_function(
         &self,
         row: usize,
+        current: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let project = self.project.as_ref()?;
@@ -240,15 +230,13 @@ impl Workspace {
         let address = function.address;
         let name = project.function_name(function);
         let is_renamed = name != function.name;
-        let current = self
-            .pending
-            .map(|(address, _)| address)
-            .or(self.open.as_ref().map(|open| open.function.address));
-        let selected = current == Some(address);
+        let selected = current == Some(row);
         let focused = matches!(self.pane, Pane::Functions | Pane::FunctionFilter);
         let (letter, color) = badge(function, is_renamed);
+        let is_import = function.origin == FunctionOrigin::ImportStub;
+        let distance = current.map(|at| at.abs_diff(row));
         // What fits next to the letter in this font size.
-        let room = ((self.sidebar_width - 52.) / 6.9) as usize;
+        let room = ((self.sidebar_width - 76.) / 6.9) as usize;
         let unnamed = mirage_core::is_auto_name(&name);
         let name = shorten(&crate::project::short_name(&name), room);
         let detail = match &function.hint {
@@ -263,58 +251,69 @@ impl Workspace {
                 .items_center()
                 .gap_2()
                 .h(px(24.))
-                .px_1p5()
-                .rounded_md()
                 .cursor_pointer()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.5))
-                .hover(|s| s.bg(theme::bg_hover()))
-                .when(selected, |el| {
-                    el.bg(if focused {
-                        theme::bg_active_pill()
-                    } else {
-                        theme::bg_elevated()
-                    })
-                    .font_weight(FontWeight::MEDIUM)
-                })
+                .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
+                .child(glass::ticks(distance, !unnamed && !is_import, 24.))
                 .child(
                     div()
-                        .flex_none()
-                        .w(px(10.))
-                        .text_center()
-                        .text_size(px(10.))
-                        .text_color(color)
-                        .child(letter),
-                )
-                .child(
-                    div()
+                        .flex()
+                        .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .map(|el| match detail.is_empty() {
-                            true => el.flex_1(),
-                            false => el.flex_none(),
+                        .items_center()
+                        .gap_2()
+                        .h(px(23.))
+                        .px_2()
+                        .rounded_full()
+                        .hover(|s| s.bg(theme::bg_hover()))
+                        .when(selected, |el| {
+                            el.bg(if focused {
+                                theme::bg_active_pill()
+                            } else {
+                                theme::bg_elevated()
+                            })
                         })
-                        .text_color(match function.origin {
-                            FunctionOrigin::ImportStub => theme::text_muted(),
-                            _ if unnamed => theme::text_secondary(),
-                            _ => theme::text_primary(),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .map(|el| match detail.is_empty() {
+                                    true => el.flex_1(),
+                                    false => el.flex_none(),
+                                })
+                                .text_color(match function.origin {
+                                    _ if selected => theme::text_primary(),
+                                    FunctionOrigin::ImportStub => theme::text_muted(),
+                                    _ if unnamed => theme::text_secondary(),
+                                    _ => theme::text_primary(),
+                                })
+                                .child(SharedString::from(name)),
+                        )
+                        .when(!detail.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(theme::text_muted())
+                                    .child(detail),
+                            )
                         })
-                        .child(SharedString::from(name)),
+                        .when(project.is_bookmarked(address), |el| {
+                            el.child(div().flex_none().text_color(theme::here()).child("▲"))
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(10.))
+                                .text_center()
+                                .text_size(px(10.))
+                                .text_color(color)
+                                .child(letter),
+                        ),
                 )
-                .when(!detail.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(10.5))
-                            .text_color(theme::text_muted())
-                            .child(detail),
-                    )
-                })
-                .when(project.is_bookmarked(address), |el| {
-                    el.child(div().flex_none().text_color(theme::text_muted()).child("▲"))
-                })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     this.remember();
                     this.pane = Pane::Functions;

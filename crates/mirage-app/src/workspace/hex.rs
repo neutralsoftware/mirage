@@ -117,26 +117,21 @@ impl Workspace {
     pub(super) fn render_hex(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.project.iter().flat_map(|p| self.hex.sections(p));
         let rows = sections.map(|s| section_rows(s.size)).sum();
-        self.code_font()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(theme::bg_panel())
-            .child(
-                uniform_list(
-                    "hex",
-                    rows,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        this.read_pages(range.clone(), cx);
-                        range
-                            .filter_map(|n| this.render_hex_row(n, cx))
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(self.hex.scroll.clone())
-                .size_full()
-                .p_3(),
+        self.code_font().flex_1().min_w_0().h_full().child(
+            uniform_list(
+                "hex",
+                rows,
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    this.read_pages(range.clone(), cx);
+                    range
+                        .filter_map(|n| this.render_hex_row(n, cx))
+                        .collect::<Vec<_>>()
+                }),
             )
+            .track_scroll(self.hex.scroll.clone())
+            .size_full()
+            .p_3(),
+        )
     }
 
     fn read_pages(&mut self, rows: std::ops::Range<usize>, cx: &mut Context<Self>) {

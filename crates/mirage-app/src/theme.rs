@@ -9,6 +9,7 @@ use gpui::{App, Rgba};
 use serde::{Deserialize, Serialize};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
+static GLASS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Appearance {
@@ -47,6 +48,64 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
+/// Whether the desktop shines through the window.
+pub fn set_glass(on: bool) {
+    GLASS.store(on, Ordering::Relaxed);
+}
+
+/// A color that lets some of what is behind the window through, if that is wanted.
+fn clear(color: Rgba, dark: f32, light: f32) -> Rgba {
+    let a = match (GLASS.load(Ordering::Relaxed), is_light()) {
+        (false, _) => 1.,
+        (true, true) => light,
+        (true, false) => dark,
+    };
+    Rgba { a, ..color }
+}
+
+/// The ground that everything floats on.
+pub fn ground() -> Rgba {
+    clear(bg_app(), 0.74, 0.7)
+}
+
+/// The inside of a pane. Code has to stay easy to read on any desktop.
+pub fn pane() -> Rgba {
+    clear(bg_panel(), 0.86, 0.88)
+}
+
+fn veil(dark: f32, light: f32) -> Rgba {
+    Rgba {
+        a: if is_light() { light } else { dark },
+        ..hex_rgb(0xFFFFFF)
+    }
+}
+
+pub fn glass_top() -> Rgba {
+    veil(0.085, 0.9)
+}
+
+pub fn glass_bottom() -> Rgba {
+    veil(0.03, 0.5)
+}
+
+pub fn glass_edge() -> Rgba {
+    match is_light() {
+        true => Rgba {
+            a: 0.12,
+            ..hex_rgb(0x2B2833)
+        },
+        false => veil(0.12, 0.),
+    }
+}
+
+/// The frame of what lies above everything else. It hides what is under it.
+pub fn sheet_frame() -> Rgba {
+    Rgba {
+        a: 0.94,
+        ..hex_rgb(if is_light() { 0xF3F0F6 } else { 0x222026 })
+    }
+}
+
 const fn hex_rgb(hex: u32) -> Rgba {
     Rgba {
         r: ((hex >> 16) & 0xFF) as f32 / 255.0,
@@ -57,19 +116,18 @@ const fn hex_rgb(hex: u32) -> Rgba {
 }
 
 macro_rules! palette {
-    ($($name:ident: $dark:literal, $light:literal;)*) => {
-        $(pub fn $name() -> Rgba {
+    ($($(#[$note:meta])* $name:ident: $dark:literal, $light:literal;)*) => {
+        $($(#[$note])* pub fn $name() -> Rgba {
             hex_rgb(if is_light() { $light } else { $dark })
         })*
     };
 }
 
 palette! {
-    bg_app:         0x121114, 0xEFECF3;
-    bg_titlebar:    0x18171B, 0xFBFAF8;
-    bg_sidebar:     0x18171B, 0xF6F4F8;
-    bg_panel:       0x151417, 0xFBFAFC;
-    bg_field:       0x1D1B21, 0xFFFFFF;
+    bg_app:         0x0B0A0D, 0xEAE6EF;
+    bg_panel:       0x121114, 0xFBFAFC;
+    bg_field:       0x1B191F, 0xFFFFFF;
+    sheet_top:      0x1C1A20, 0xFFFFFF;
     bg_elevated:    0x232128, 0xE5E1EA;
     bg_hover:       0x2A2830, 0xE2DEE8;
     bg_active_pill: 0x37343F, 0xD6D1DF;
@@ -81,9 +139,9 @@ palette! {
     text_secondary: 0xB7B3C0, 0x514D59;
     text_muted:     0x7F7B89, 0x827D8C;
 
-    // The accent is ink, not a hue: near-white on dark, near-black on light.
-    accent:         0xF4F1F8, 0x1B1A1E;
-    accent_ink:     0x151417, 0xFBFAFC;
+    /// Marks the one place where the user is. The only color outside of code.
+    here:           0xF07A45, 0xC64A18;
+    tick:           0x35323B, 0xD2CCDA;
     selection:      0x4A4457, 0xCDC5DA;
     row_selected:   0x25222B, 0xE9E4EF;
     row_related:    0x1E1C22, 0xF1EDF5;

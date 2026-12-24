@@ -7,6 +7,7 @@ mod chrome;
 mod code;
 mod debug;
 mod dialog;
+mod glass;
 mod graph;
 mod hex;
 mod inspector;
@@ -220,6 +221,8 @@ pub struct Workspace {
     band: band::Band,
     exporting: Option<(usize, usize)>,
     settling: Settling,
+    /// How the window was last told to look.
+    shown_glass: Option<bool>,
 }
 
 /// A small program with debug information, built from `shop.c`.
@@ -281,6 +284,7 @@ impl Workspace {
             band: band::Band::default(),
             exporting: None,
             settling: Settling::default(),
+            shown_glass: None,
         };
         crate::command::set_vim(this.settings.vim);
         #[cfg(debug_assertions)]
@@ -1707,19 +1711,26 @@ impl Workspace {
         div()
             .id(("divider", divider as usize))
             .flex_none()
-            .w(gpui::px(1.))
+            .w(gpui::px(if divider == Divider::Split {
+                1.
+            } else {
+                glass::GAP
+            }))
             .h_full()
-            .bg(theme::border_subtle())
+            .when(divider == Divider::Split, |el| {
+                el.bg(theme::border_subtle())
+            })
             .child(
                 // Easier to grab than the line looks.
                 div()
                     .id("grip")
                     .relative()
-                    .left(gpui::px(-3.))
-                    .w(gpui::px(7.))
+                    .left(gpui::px(if divider == Divider::Split { -3. } else { 0. }))
+                    .w(gpui::px(glass::GAP))
                     .h_full()
+                    .rounded_full()
                     .cursor_col_resize()
-                    .hover(|s| s.bg(theme::border_accent()).opacity(0.5))
+                    .hover(|s| s.bg(theme::border_accent()).opacity(0.4))
                     .on_drag(divider, |_, _, _, cx| cx.new(|_| Empty)),
             )
     }
@@ -1768,6 +1779,14 @@ impl Open {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::apply(self.settings.appearance, window.appearance());
+        theme::set_glass(self.settings.glass);
+        if self.shown_glass != Some(self.settings.glass) {
+            self.shown_glass = Some(self.settings.glass);
+            window.set_background_appearance(match self.settings.glass {
+                true => gpui::WindowBackgroundAppearance::Blurred,
+                false => gpui::WindowBackgroundAppearance::Opaque,
+            });
+        }
         let has_project = self.project.is_some();
         div()
             .id("workspace")
@@ -1775,7 +1794,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::bg_app())
+            .bg(theme::ground())
             .text_color(theme::text_primary())
             .font_family(theme::FONT_UI)
             .text_size(gpui::px(13.))

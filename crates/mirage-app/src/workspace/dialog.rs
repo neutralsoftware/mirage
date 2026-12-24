@@ -6,6 +6,7 @@ use gpui::{
 use mirage_core::{Address, EditKind, Pattern, Xref};
 
 use super::Workspace;
+use super::glass;
 use super::processor::Chooser;
 use super::text::{caption, key_cap};
 use mirage_debug::Start;
@@ -68,7 +69,7 @@ pub enum Dialog {
     },
 }
 
-const SETTINGS: usize = 6;
+const SETTINGS: usize = 7;
 
 impl Workspace {
     pub(super) fn ask_for(&mut self, prompt: Prompt, text: String) {
@@ -156,10 +157,11 @@ impl Workspace {
                     .unwrap_or(0);
                 settings.appearance = all[turn(at, all.len())];
             }
-            1 => settings.code_size = (settings.code_size + by as f32).clamp(9., 24.),
-            2 => settings.show_bytes ^= true,
-            3 => settings.vim ^= true,
-            4 => settings.provider = turn(settings.provider, Provider::ALL.len()),
+            1 => settings.glass ^= true,
+            2 => settings.code_size = (settings.code_size + by as f32).clamp(9., 24.),
+            3 => settings.show_bytes ^= true,
+            4 => settings.vim ^= true,
+            5 => settings.provider = turn(settings.provider, Provider::ALL.len()),
             _ => {
                 let model = settings.models[settings.provider].clone();
                 return self.ask_for(Prompt::Model, model);
@@ -198,7 +200,7 @@ impl Workspace {
             Prompt::Model => {
                 self.settings.models[self.settings.provider] = value;
                 self.save_settings();
-                self.dialog = Some(Dialog::Settings { index: 5 });
+                self.dialog = Some(Dialog::Settings { index: 6 });
                 return;
             }
             Prompt::Run => {
@@ -340,17 +342,8 @@ impl Workspace {
                     .into_any_element(),
             ),
         };
-        let card = div()
-            .id("dialog")
-            .w(px(width))
-            .rounded_xl()
-            .overflow_hidden()
-            .bg(theme::bg_panel())
-            .border_1()
-            .border_color(theme::border_accent())
-            .shadow_lg()
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(content);
+        let card =
+            glass::sheet("dialog", width + 10., content).on_click(|_, _, cx| cx.stop_propagation());
         Some(
             div()
                 .id("dialog-backdrop")
@@ -492,8 +485,8 @@ impl Workspace {
                     .m_3()
                     .mb_2()
                     .h(px(38.))
-                    .px_3()
-                    .rounded_md()
+                    .px_3p5()
+                    .rounded_full()
                     .bg(theme::bg_field())
                     .border_1()
                     .border_color(if problem.is_some() {
@@ -522,27 +515,21 @@ impl Workspace {
                             .child(problem.map_or(hint, str::to_string)),
                     )
                     .child(
-                        div()
-                            .id("submit")
-                            .flex_none()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(theme::accent())
-                            .text_color(theme::accent_ink())
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.86))
-                            .child(match prompt {
+                        glass::metal_label(
+                            "submit",
+                            0.,
+                            match prompt {
                                 Prompt::Run => "Run",
                                 Prompt::Attach => "Attach",
                                 Prompt::Connect => "Connect",
                                 Prompt::FindBytes => "Find",
                                 _ => "Done",
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit(cx);
-                                cx.notify();
-                            })),
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.submit(cx);
+                            cx.notify();
+                        })),
                     ),
             )
             .into_any_element()
@@ -613,7 +600,7 @@ impl Workspace {
                                     .gap_4()
                                     .h(px(27.))
                                     .px_2p5()
-                                    .rounded_md()
+                                    .rounded(px(11.))
                                     .cursor_pointer()
                                     .font_family(theme::FONT_MONO)
                                     .text_size(px(12.))
@@ -643,6 +630,11 @@ impl Workspace {
                 "Appearance",
                 "Follows the system unless you choose",
                 s.appearance.label().into(),
+            ),
+            (
+                "Clear window",
+                "The desktop shines through behind the panes",
+                on(s.glass),
             ),
             (
                 "Code size",
@@ -699,7 +691,7 @@ impl Workspace {
                             .items_center()
                             .h(px(46.))
                             .px_2()
-                            .rounded_md()
+                            .rounded(px(11.))
                             .cursor_pointer()
                             .when(n == index, |el| el.bg(theme::bg_elevated()))
                             .child(div().flex_1().child(title).when(!detail.is_empty(), |el| {
@@ -836,7 +828,7 @@ fn render_guide(window: &Window) -> AnyElement {
                 .child(b[3..].to_string()),
             b if b.starts_with("```") => div()
                 .p_3()
-                .rounded_md()
+                .rounded(px(11.))
                 .bg(theme::bg_elevated())
                 .font_family(theme::FONT_MONO)
                 .text_size(px(12.))

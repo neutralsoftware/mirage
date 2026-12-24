@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::debug::State;
+use super::glass::{self, GAP};
 use super::text::key_cap;
 use super::{Divider, Pane, Side, View, Workspace, titlebar};
 use crate::art;
@@ -26,101 +27,135 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .gap_2()
+            .gap(px(GAP))
             .pl(titlebar::leading_inset(window))
-            .bg(if project.is_some() {
-                theme::bg_titlebar()
-            } else {
-                theme::bg_app()
-            })
             .when_some(project, |el, project| {
                 let proposals = project.program.edits.proposals.len();
                 el.child(
-                    div()
-                        .id("home")
+                    glass::pill()
                         .occlude()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pl_1p5()
-                        .pr_2()
-                        .h(px(26.))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::bg_hover()))
-                        .child(art::mark(17.))
+                        .h(px(32.))
+                        .pl_1()
+                        .pr_1()
+                        .gap_0p5()
                         .child(
                             div()
-                                .max_w(px(260.))
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(project.file_name()),
+                                .id("home")
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .pl_1p5()
+                                .pr_2()
+                                .h(px(24.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::bg_hover()))
+                                .child(art::mark(17.))
+                                .child(
+                                    div()
+                                        .max_w(px(220.))
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(project.file_name()),
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.run(Command::Projects, cx)),
+                                ),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.run(Command::Projects, cx))),
+                        .child(glass::separator())
+                        .child(self.nav_button("back", "←", Command::Back, cx))
+                        .child(self.nav_button("forward", "→", Command::Forward, cx)),
                 )
-                .child(self.nav_button("back", "←", Command::Back, cx))
-                .child(self.nav_button("forward", "→", Command::Forward, cx))
                 .child(div().flex_1())
                 .child(
-                    div()
+                    glass::pill()
                         .id("search")
                         .occlude()
-                        .flex()
-                        .items_center()
                         .justify_between()
-                        .w(px(320.))
-                        .h(px(27.))
-                        .pl_3()
+                        .flex_shrink()
+                        .min_w(px(120.))
+                        .w(px(330.))
+                        .h(px(32.))
+                        .pl_3p5()
                         .pr_1p5()
-                        .rounded_full()
-                        .bg(theme::bg_field())
-                        .border_1()
-                        .border_color(theme::border_subtle())
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(px(12.5))
                         .text_color(theme::text_muted())
                         .hover(|s| s.border_color(theme::border_accent()))
-                        .child("Search functions, strings, commands")
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child("Search functions, strings, commands"),
+                        )
                         .child(key_cap(Command::Palette.keys()).rounded_full())
                         .on_click(cx.listener(|this, _, _, cx| this.run(Command::Palette, cx))),
                 )
                 .child(div().flex_1())
-                .child(self.title_button(
-                    "debug",
-                    match self.debug.state {
-                        State::Off => "Debug",
-                        State::Running => "Running",
-                        State::Stopped => "Stopped",
-                    },
-                    self.side == Side::Debug,
-                    Command::DebugPanel,
-                    cx,
-                ))
-                .child(self.title_button(
-                    "ask",
-                    if self.chat.is_busy() {
-                        "Thinking…"
-                    } else {
-                        "Ask AI"
-                    },
-                    self.side == Side::Chat,
-                    Command::Ask,
-                    cx,
-                ))
-                .child(self.title_button(
-                    "proposals",
-                    match proposals {
-                        0 => "Proposals".into(),
-                        n => format!("Proposals {n}"),
-                    },
-                    self.side == Side::Proposals,
-                    Command::Proposals,
-                    cx,
-                ))
+                .child(
+                    glass::pill()
+                        .occlude()
+                        .h(px(32.))
+                        .px_1()
+                        .gap_0p5()
+                        .child(self.title_button(
+                            "debug",
+                            match self.debug.state {
+                                State::Off => "Debug",
+                                State::Running => "Running",
+                                State::Stopped => "Stopped",
+                            },
+                            self.side == Side::Debug,
+                            Command::DebugPanel,
+                            cx,
+                        ))
+                        .child(self.title_button(
+                            "ask",
+                            if self.chat.is_busy() {
+                                "Thinking…"
+                            } else {
+                                "Ask AI"
+                            },
+                            self.side == Side::Chat,
+                            Command::Ask,
+                            cx,
+                        ))
+                        .child(self.title_button(
+                            "proposals",
+                            match proposals {
+                                0 => "Proposals".into(),
+                                n => format!("Proposals {n}"),
+                            },
+                            self.side == Side::Proposals,
+                            Command::Proposals,
+                            cx,
+                        ))
+                        .child(glass::separator())
+                        .child(self.title_button(
+                            "settings",
+                            "Settings",
+                            false,
+                            Command::Settings,
+                            cx,
+                        )),
+                )
             })
-            .when(project.is_none(), |el| el.child(div().flex_1()))
-            .child(self.title_button("settings", "Settings", false, Command::Settings, cx))
-            .when(cfg!(target_os = "macos"), |el| el.pr_2())
+            .when(project.is_none(), |el| {
+                el.child(div().flex_1()).child(
+                    glass::pill()
+                        .occlude()
+                        .h(px(32.))
+                        .px_1()
+                        .child(self.title_button(
+                            "settings",
+                            "Settings",
+                            false,
+                            Command::Settings,
+                            cx,
+                        )),
+                )
+            })
+            .when(cfg!(target_os = "macos"), |el| el.pr(px(GAP)))
             .children(titlebar::window_controls(window, cx))
     }
 
@@ -128,27 +163,11 @@ impl Workspace {
         &self,
         id: &'static str,
         label: impl Into<SharedString>,
-        active: bool,
+        is_active: bool,
         command: Command,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id(id)
-            .occlude()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(26.))
-            .px_2p5()
-            .rounded_md()
-            .cursor_pointer()
-            .text_size(px(12.))
-            .text_color(theme::text_secondary())
-            .when(active, |el| {
-                el.bg(theme::bg_active_pill())
-                    .text_color(theme::text_primary())
-            })
-            .hover(|s| s.bg(theme::bg_hover()).text_color(theme::text_primary()))
+        glass::choice(id, is_active)
             .child(label.into())
             .on_click(cx.listener(move |this, _, _, cx| this.run(command, cx)))
     }
@@ -163,12 +182,11 @@ impl Workspace {
         let enabled = self.can(command);
         div()
             .id(id)
-            .occlude()
             .flex()
             .items_center()
             .justify_center()
-            .size(px(26.))
-            .rounded_md()
+            .size(px(24.))
+            .rounded_full()
             .text_color(if enabled {
                 theme::text_primary()
             } else {
@@ -195,54 +213,40 @@ impl Workspace {
             View::Bookmarks => program.edits.annotations.bookmarks.len(),
             _ => 0,
         };
+        let tabs = View::ALL.into_iter().map(|view| {
+            let is_active = view == self.view;
+            let command = Command::Show(view);
+            let count = count(view);
+            glass::choice(("tab", view as usize), is_active)
+                .child(command.entry().title)
+                .when(count > 0, |el| {
+                    el.child(
+                        div()
+                            .font_family(theme::FONT_MONO)
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(10.5))
+                            .text_color(theme::text_muted())
+                            .child(count.to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.run(command, cx)))
+        });
         div()
-            .id("tabs")
             .flex()
             .flex_none()
-            .items_center()
-            .gap_0p5()
-            .h(px(34.))
-            .px_2()
-            .overflow_x_scroll()
-            .bg(theme::bg_titlebar())
-            .border_b_1()
-            .border_color(theme::border_subtle())
-            .children(View::ALL.into_iter().map(|view| {
-                let active = view == self.view;
-                let command = Command::Show(view);
-                let count = count(view);
-                div()
-                    .id(("tab", view as usize))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1p5()
-                    .h(px(25.))
-                    .px_2p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(theme::text_secondary())
-                    .when(view == View::Strings, |el| el.ml_3())
-                    .hover(|s| s.text_color(theme::text_primary()))
-                    .when(active, |el| {
-                        el.bg(theme::bg_active_pill())
-                            .text_color(theme::text_primary())
-                            .font_weight(FontWeight::MEDIUM)
-                    })
-                    .child(command.entry().title)
-                    .when(count > 0, |el| {
-                        el.child(
-                            div()
-                                .font_family(theme::FONT_MONO)
-                                .font_weight(FontWeight::NORMAL)
-                                .text_size(px(10.5))
-                                .text_color(theme::text_muted())
-                                .child(count.to_string()),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.run(command, cx)))
-            }))
+            .px(px(GAP))
+            .child(
+                glass::pill().flex_shrink().min_w_0().h(px(32.)).child(
+                    div()
+                        .id("tabs")
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .px_1()
+                        .overflow_x_scroll()
+                        .children(tabs),
+                ),
+            )
             .into_any_element()
     }
 
@@ -265,7 +269,7 @@ impl Workspace {
             .min_h_0()
             .w_full()
             .flex()
-            .overflow_hidden()
+            .px(px(GAP))
             .on_drag_move(
                 cx.listener(|this, event: &gpui::DragMoveEvent<Divider>, _, cx| {
                     let divider = *event.drag(cx);
@@ -277,15 +281,7 @@ impl Workspace {
                 el.child(self.render_sidebar(cx))
                     .child(self.divider(Divider::Sidebar))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(main),
-            )
+            .child(glass::pane(main).flex_1())
             .when(self.side != Side::Hidden, |el| {
                 el.child(self.divider(Divider::Side))
                     .child(self.render_side(cx))
@@ -345,11 +341,8 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap_4()
-            .h(px(25.))
-            .px_3()
-            .bg(theme::bg_titlebar())
-            .border_t_1()
-            .border_color(theme::border_subtle())
+            .h(px(26.))
+            .px_5()
             .font_family(theme::FONT_MONO)
             .text_size(px(11.))
             .text_color(theme::text_muted())
@@ -384,45 +377,38 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let limit = window.viewport_size();
-        let height = menu.items.len() as f32 * 26. + 10.;
+        let height = menu.items.len() as f32 * 26. + 22.;
         let at = point(
-            menu.at.x.min(limit.width - px(240.)),
+            menu.at.x.min(limit.width - px(244.)),
             menu.at.y.min(limit.height - px(height)),
         );
-        let list = div()
-            .occlude()
-            .w(px(230.))
-            .p_1()
-            .rounded_lg()
-            .bg(theme::bg_panel())
-            .border_1()
-            .border_color(theme::border_accent())
-            .shadow_lg()
-            .children(menu.items.iter().enumerate().map(|(n, &command)| {
-                div()
-                    .id(("menu", n))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(26.))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_size(px(12.5))
-                    .hover(|s| s.bg(theme::bg_active_pill()))
-                    .child(command.entry().title)
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::text_muted())
-                            .child(command.keys()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.run(command, cx)))
-            }))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+        let items = menu.items.iter().enumerate().map(|(n, &command)| {
+            div()
+                .id(("menu", n))
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(26.))
+                .px_2p5()
+                .rounded(px(12.))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .hover(|s| s.bg(theme::bg_active_pill()))
+                .child(command.entry().title)
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme::text_muted())
+                        .child(command.keys()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.run(command, cx)))
+        });
+        let list = glass::sheet("menu", 236., div().p_1().children(items)).on_mouse_down_out(
+            cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
-            }));
+            }),
+        );
         Some(
             deferred(anchored().position(at).child(list))
                 .with_priority(1)

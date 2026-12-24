@@ -64,7 +64,7 @@ impl Workspace {
                     .id(id)
                     .px_2()
                     .py_0p5()
-                    .rounded_md()
+                    .rounded_full()
                     .cursor_pointer()
                     .text_color(theme::text_muted())
                     .when(active, |el| {
@@ -87,7 +87,6 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme::bg_panel())
             .child(
                 div()
                     .flex()

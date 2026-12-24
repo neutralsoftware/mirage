@@ -11,14 +11,14 @@ use gpui::{
 
 use crate::theme;
 
-pub const HEIGHT: f32 = 40.0;
+pub const HEIGHT: f32 = 46.0;
 
 /// Space the macOS traffic lights take up on the left.
 pub fn leading_inset(window: &Window) -> Pixels {
     if cfg!(target_os = "macos") && !window.is_fullscreen() {
-        px(84.0)
+        px(86.0)
     } else {
-        px(14.0)
+        px(8.0)
     }
 }
 

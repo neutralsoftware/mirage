@@ -135,7 +135,6 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme::bg_panel())
             .child(
                 div()
                     .flex()

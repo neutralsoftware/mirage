@@ -200,7 +200,7 @@ impl Workspace {
                 .items_center()
                 .h(px(36.))
                 .px_3()
-                .rounded_md()
+                .rounded_full()
                 .bg(theme::bg_field())
                 .border_1()
                 .border_color(if focused {
@@ -288,7 +288,7 @@ impl Workspace {
                             .gap_4()
                             .h(px(30.))
                             .px_2()
-                            .rounded_md()
+                            .rounded(px(11.))
                             .cursor_pointer()
                             .when(row == chooser.index, |el| el.bg(theme::bg_active_pill()))
                             .hover(|s| s.bg(theme::bg_hover()))
