@@ -68,15 +68,15 @@ typedef struct tagRECT { LONG left; LONG top; LONG right; LONG bottom; } RECT;
 typedef struct tagMSG { HWND hwnd; UINT message; WPARAM wParam; LPARAM lParam; DWORD time; POINT pt; } MSG;
 typedef struct _GUID { DWORD Data1; WORD Data2; WORD Data3; BYTE Data4[8]; } GUID;
 typedef struct _RTL_CRITICAL_SECTION CRITICAL_SECTION;
-typedef struct _SYSTEM_INFO SYSTEM_INFO;
-typedef struct _WIN32_FIND_DATAA WIN32_FIND_DATAA;
-typedef struct _WIN32_FIND_DATAW WIN32_FIND_DATAW;
-typedef struct _WNDCLASSEXA WNDCLASSEXA;
-typedef struct _WNDCLASSEXW WNDCLASSEXW;
-typedef struct _EXCEPTION_POINTERS EXCEPTION_POINTERS;
-typedef struct _CONTEXT CONTEXT;
+struct SYSTEM_INFO;
+struct WIN32_FIND_DATAA;
+struct WIN32_FIND_DATAW;
+struct WNDCLASSEXA;
+struct WNDCLASSEXW;
+struct EXCEPTION_POINTERS;
+struct CONTEXT;
 typedef struct tagPROCESSENTRY32 PROCESSENTRY32;
-typedef struct _TOKEN_PRIVILEGES TOKEN_PRIVILEGES;
+struct TOKEN_PRIVILEGES;
 typedef struct WSAData WSADATA;
 
 /* kernel32: files and handles */

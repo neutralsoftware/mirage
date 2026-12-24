@@ -74,6 +74,8 @@ enum Tok {
     Number(i64),
     Text,
     Punct(&'static str),
+    /// Fields start at multiples of this at most, from `#pragma pack` on.
+    Pack(u64),
 }
 
 const PUNCT: [&str; 26] = [
@@ -88,6 +90,7 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>> {
     let mut line = 1;
     let mut at = 0;
     let mut line_start = true;
+    let mut packs = vec![u64::MAX];
     while at < bytes.len() {
         let c = bytes[at];
         if c == b'\n' {
@@ -98,6 +101,10 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>> {
             at += 1;
         } else if c == b'#' && line_start {
             // Preprocessor directive, with backslash continuations.
+            let directive = text[at..].lines().next().unwrap_or("");
+            if let Some(pack) = packing(directive, &mut packs) {
+                out.push((Tok::Pack(pack), line));
+            }
             while at < bytes.len() && bytes[at] != b'\n' {
                 if bytes[at] == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
                     line += 1;
@@ -172,6 +179,34 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>> {
     Ok(out)
 }
 
+/// What `#pragma pack(push, 1)` and its relatives set. The last of `packs` is what applies.
+fn packing(directive: &str, packs: &mut Vec<u64>) -> Option<u64> {
+    let words = directive.strip_prefix('#')?.trim_start();
+    let words = words.strip_prefix("pragma")?.trim_start();
+    let arguments = words.strip_prefix("pack")?.trim_start().strip_prefix('(')?;
+    let arguments = arguments.split(')').next()?;
+    let mut value = None;
+    let mut is_pop = false;
+    for argument in arguments.split(',').map(str::trim) {
+        match argument {
+            "push" => packs.push(*packs.last()?),
+            "pop" => is_pop = true,
+            _ => value = value.or(argument.parse().ok()),
+        }
+    }
+    if is_pop && packs.len() > 1 {
+        packs.pop();
+    }
+    let current = packs.last_mut()?;
+    if arguments.trim().is_empty() {
+        *current = u64::MAX;
+    }
+    if let Some(value) = value.filter(|&value| value > 0) {
+        *current = value;
+    }
+    Some(*current)
+}
+
 /// Goes past the arguments that start here and past the members after them.
 fn end_of_template(bytes: &[u8], mut at: usize) -> usize {
     let mut depth = 0usize;
@@ -215,6 +250,9 @@ struct Parser<'a> {
     out: TypeLibrary,
     constants: BTreeMap<String, i64>,
     anonymous: usize,
+    /// Tag of the type whose body is being read.
+    outer: Option<String>,
+    pack: u64,
 }
 
 /// Words that never affect layout or a signature.
@@ -289,6 +327,8 @@ impl<'a> Parser<'a> {
             out: TypeLibrary::default(),
             constants: BTreeMap::new(),
             anonymous: 0,
+            outer: None,
+            pack: u64::MAX,
         })
     }
 
@@ -315,6 +355,15 @@ impl<'a> Parser<'a> {
         let hit = self.is(punct);
         self.pos += usize::from(hit);
         hit
+    }
+
+    fn eat_pack(&mut self) -> bool {
+        let Some(&Tok::Pack(pack)) = self.peek() else {
+            return false;
+        };
+        self.pack = pack;
+        self.pos += 1;
+        true
     }
 
     fn eat_word(&mut self, word: &str) -> bool {
@@ -348,6 +397,7 @@ impl<'a> Parser<'a> {
             Some(Tok::Number(n)) => format!(" near '{n}'"),
             Some(Tok::Text) => " near a string".into(),
             None => " at the end".into(),
+            Some(Tok::Pack(_)) => " before #pragma pack".into(),
         };
         ParseError {
             line,
@@ -406,7 +456,7 @@ impl<'a> Parser<'a> {
     }
 
     fn external_declaration(&mut self) -> Result<()> {
-        if self.eat(";") || self.eat("}") {
+        if self.eat(";") || self.eat("}") || self.eat_pack() {
             return Ok(());
         }
         if self.peek_ident() == Some("extern")
@@ -553,8 +603,12 @@ impl<'a> Parser<'a> {
         self.skip_annotations();
         let tag = self.ident();
         self.skip_annotations();
+        let mut underlying = None;
         if keyword == "enum" && self.eat(":") {
-            self.specifiers()?;
+            underlying = match self.specifiers()?.ty {
+                CType::Int { size, signed } => Some((size, signed)),
+                _ => None,
+            };
         }
         let defines = self.is("{");
         let name = match tag {
@@ -562,7 +616,10 @@ impl<'a> Parser<'a> {
             None if defines => {
                 self.anonymous += 1;
                 self.typedef_name_after_body()
-                    .unwrap_or_else(|| format!("anon_{keyword}_{}", self.anonymous))
+                    .unwrap_or_else(|| match &self.outer {
+                        Some(outer) => format!("{outer}_{}", self.anonymous),
+                        None => format!("anon_{keyword}_{}", self.anonymous),
+                    })
             }
             None => return Err(self.error(&format!("expected a name after '{keyword}'"))),
         };
@@ -574,11 +631,15 @@ impl<'a> Parser<'a> {
         }
         self.expect("{")?;
         let kind = if keyword == "enum" {
-            self.enum_body()?
+            self.enum_body(underlying)?
         } else {
             // Registered first so that members can point to the type being defined.
             self.out.insert(&name, TypeKind::Opaque);
-            self.record_body(keyword == "union")?
+            let outer = self.outer.clone().unwrap_or_else(|| name.clone());
+            let outer = self.outer.replace(outer);
+            let body = self.record_body(keyword == "union");
+            self.outer = outer;
+            body?
         };
         self.out.insert(&name, kind);
         Ok(CType::Named(name))
@@ -614,7 +675,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn enum_body(&mut self) -> Result<TypeKind> {
+    fn enum_body(&mut self, underlying: Option<(u8, bool)>) -> Result<TypeKind> {
         let mut variants = Vec::new();
         let mut next = 0i64;
         while !self.eat("}") {
@@ -632,9 +693,11 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        let has_negative = variants.iter().any(|(_, v)| *v < 0);
+        let (size, signed) = underlying.unwrap_or((4, has_negative));
         Ok(TypeKind::Enum {
-            size: 4,
-            signed: variants.iter().any(|(_, v)| *v < 0),
+            size,
+            signed,
             variants,
         })
     }
@@ -649,7 +712,7 @@ impl<'a> Parser<'a> {
             if self.at_end() {
                 return Err(self.error("expected '}'"));
             }
-            if self.eat(";") {
+            if self.eat(";") || self.eat_pack() {
                 continue;
             }
             let spec = self.specifiers()?;
@@ -668,6 +731,7 @@ impl<'a> Parser<'a> {
                 let Some((size, field_align)) = self.layout(&ty) else {
                     return Err(self.error(&format!("field '{name}' has an incomplete type")));
                 };
+                let field_align = field_align.min(self.pack);
                 align = align.max(field_align);
                 let offset = match (union, bits) {
                     (true, _) => 0,
@@ -735,22 +799,7 @@ impl<'a> Parser<'a> {
         if let CType::Array(element, 0) = ty {
             return self.layout(element).map(|(_, align)| (0, align));
         }
-        self.lookup(ty, |lib, ty| lib.layout(ty, self.model))
-    }
-
-    fn lookup<T>(
-        &self,
-        ty: &CType,
-        query: impl Fn(&TypeLibrary, &CType) -> Option<T>,
-    ) -> Option<T> {
-        query(&self.out, ty)
-            .or_else(|| query(self.known, ty))
-            // The type mixes both sets: resolve against their union.
-            .or_else(|| {
-                let mut merged = self.known.clone();
-                merged.extend(self.out.clone());
-                query(&merged, ty)
-            })
+        TypeLibrary::layout_among(&[&self.out, self.known], ty, self.model)
     }
 
     fn check_known(&self, ty: &CType) -> Result<()> {

@@ -168,6 +168,30 @@ pub struct Field {
     pub bits: Option<u32>,
 }
 
+/// The first set that defines a type decides, not the first that mentions it.
+fn find<'a>(sets: &[&'a TypeLibrary], name: &str) -> Option<&'a TypeKind> {
+    let found = sets.iter().filter_map(|set| set.types.get(name));
+    let mut kinds = found.map(|def| &def.kind);
+    kinds.find(|kind| **kind != TypeKind::Opaque)
+}
+
+/// The alignment of a structure, which is lower when its fields were packed.
+fn packed(size: u64, fields: &[Field], mut align: u64) -> u64 {
+    while align > 1 && !size.is_multiple_of(align) {
+        align /= 2;
+    }
+    let widest = fields.iter().filter(|field| field.bits.is_none());
+    let is_loose = |field: &&Field| match &field.ty {
+        CType::Pointer(_) => !field.offset.is_multiple_of(4),
+        CType::Int { size, .. } => !field.offset.is_multiple_of(u64::from(*size)),
+        _ => false,
+    };
+    match widest.filter(is_loose).map(|field| field.offset).min() {
+        Some(offset) => align.min(1 << offset.trailing_zeros()),
+        None => align,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeKind {
     Struct {
@@ -195,6 +219,11 @@ pub struct TypeDef {
 }
 
 impl TypeDef {
+    /// Whether nothing but the name is known.
+    pub fn is_open(&self) -> bool {
+        self.kind == TypeKind::Opaque
+    }
+
     pub fn keyword(&self) -> &'static str {
         match self.kind {
             TypeKind::Struct { .. } | TypeKind::Opaque => "struct",
@@ -293,10 +322,20 @@ impl TypeLibrary {
 
     /// Size and alignment, or `None` when the type is incomplete.
     pub fn layout(&self, ty: &CType, model: DataModel) -> Option<(u64, u64)> {
-        self.layout_within(ty, model, 0)
+        Self::layout_among(&[self], ty, model)
     }
 
-    fn layout_within(&self, ty: &CType, model: DataModel, depth: u8) -> Option<(u64, u64)> {
+    /// The same with types from several sets. Earlier ones come first.
+    pub fn layout_among(sets: &[&Self], ty: &CType, model: DataModel) -> Option<(u64, u64)> {
+        Self::layout_within(sets, ty, model, 0)
+    }
+
+    fn layout_within(
+        sets: &[&Self],
+        ty: &CType,
+        model: DataModel,
+        depth: u8,
+    ) -> Option<(u64, u64)> {
         if depth > 32 {
             return None;
         }
@@ -318,20 +357,20 @@ impl TypeLibrary {
             )),
             CType::Pointer(_) => scalar(u64::from(model.pointer)),
             CType::Array(element, len) => {
-                let (size, align) = self.layout_within(element, model, depth + 1)?;
+                let (size, align) = Self::layout_within(sets, element, model, depth + 1)?;
                 Some((size.checked_mul(*len)?, align))
             }
-            CType::Named(name) => match &self.types.get(name)?.kind {
-                TypeKind::Typedef(target) => self.layout_within(target, model, depth + 1),
+            CType::Named(name) => match find(sets, name)? {
+                TypeKind::Typedef(target) => Self::layout_within(sets, target, model, depth + 1),
                 TypeKind::Enum { size, .. } => scalar(u64::from(*size)),
                 TypeKind::Struct { size, fields } | TypeKind::Union { size, fields } => {
                     let align = fields
                         .iter()
-                        .filter_map(|f| self.layout_within(&f.ty, model, depth + 1))
+                        .filter_map(|f| Self::layout_within(sets, &f.ty, model, depth + 1))
                         .map(|(_, align)| align)
                         .max()
                         .unwrap_or(1);
-                    Some((*size, align))
+                    Some((*size, packed(*size, fields, align)))
                 }
                 TypeKind::Opaque => None,
             },
