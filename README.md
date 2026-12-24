@@ -65,6 +65,17 @@ x86, ARM, MIPS, PowerPC, RISC-V and LoongArch are covered by tests. The others a
 
 The Mac app is signed for this computer only. To give it to others without a warning from macOS, sign it with a Developer ID and notarize it. The [Build workflow](.github/workflows/build.yml) tests and packages both systems, by hand or for a `v*` tag.
 
+## Open it from the terminal
+
+The Mac app contains a `mirage` command. Link it into a folder on your `PATH`:
+
+```
+ln -s "$PWD/target/Mirage.app/Contents/Resources/bin/mirage" ~/.local/bin/mirage
+mirage path/to/program
+```
+
+`mirage --help` lists the options. On Windows, `Mirage.exe` takes the same path and `--db`.
+
 ## Connect other tools
 
 `mirage-mcp` is a local MCP server that talks over stdio. In the Mac app it is at `Contents/MacOS/mirage-mcp`.

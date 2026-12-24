@@ -1,0 +1,72 @@
+#!/bin/bash
+# Opens Mirage from the terminal. It is inside Mirage.app, and a link to it can be anywhere.
+set -eu
+
+usage() {
+    cat <<'TEXT'
+usage: mirage [--db <project.sqlite>] [program]
+
+Opens Mirage, with a program if you name one. Each program gets its own window.
+
+  --db <file>    keep the names, types and comments in this file
+  -h, --help     show this text
+  -v, --version  show the version
+TEXT
+}
+
+fail() {
+    echo "mirage: $1" >&2
+    exit 1
+}
+
+# The app does not start in the folder of the terminal.
+absolute() {
+    case $1 in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s\n' "$PWD/$1" ;;
+    esac
+}
+
+here=$0
+while [ -L "$here" ]; do
+    target=$(readlink "$here")
+    case $target in
+        /*) here=$target ;;
+        *) here=$(dirname "$here")/$target ;;
+    esac
+done
+bundle=$(cd "$(dirname "$here")/../../.." && pwd -P)
+[ -f "$bundle/Contents/MacOS/Mirage" ] || fail "this command only works inside Mirage.app"
+
+program=
+database=
+only_names=
+while [ $# -gt 0 ]; do
+    if [ -z "$only_names" ]; then
+        case $1 in
+            -h | --help) usage; exit ;;
+            -v | --version)
+                echo "Mirage $(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")"
+                exit ;;
+            --db)
+                [ $# -gt 1 ] || fail "--db needs a file"
+                database=$(absolute "$2")
+                shift 2
+                continue ;;
+            --) only_names=1; shift; continue ;;
+            -*) fail "unknown option $1, see mirage --help" ;;
+        esac
+    fi
+    [ -z "$program" ] || fail "only one program can be opened at a time"
+    [ -e "$1" ] || fail "$1 does not exist"
+    program=$(absolute "$1")
+    shift
+done
+
+if [ -z "$program" ]; then
+    [ -z "$database" ] || fail "--db needs a program too"
+    exec open "$bundle"
+fi
+set -- "$program"
+[ -z "$database" ] || set -- --db "$database" "$program"
+exec open -n "$bundle" --args "$@"

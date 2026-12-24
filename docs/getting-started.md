@@ -6,6 +6,15 @@ Mirage shows you what a compiled program does. It reads Windows, Linux and macOS
 
 Drop a file on the window, press Cmd O, or paste a path into the search field. No file at hand? Choose **Try the sample**.
 
+To open programs from a terminal on a Mac, put Mirage in the Applications folder and link its command once:
+
+```
+sudo mkdir -p /usr/local/bin
+sudo ln -s /Applications/Mirage.app/Contents/Resources/bin/mirage /usr/local/bin/mirage
+```
+
+Then `mirage path/to/program` opens it in a new window, and `mirage` alone opens the start page. On Windows, add the folder of `Mirage.exe` to your `Path` and use the same command.
+
 Programs are not the only thing you can open:
 
 - **Libraries:** `.dll`, `.so`, `.dylib`, and static libraries such as `.a` and `.lib`. Mirage links the parts of a static library, so you read it like one program.

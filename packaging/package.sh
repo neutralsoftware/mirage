@@ -16,6 +16,8 @@ done
 iconutil -c icns target/Mirage.iconset -o "$contents/Resources/Mirage.icns"
 cp target/release/mirage-app "$contents/MacOS/Mirage"
 cp target/release/mirage-mcp "$contents/MacOS/"
+mkdir "$contents/Resources/bin"
+cp packaging/mirage "$contents/Resources/bin/"
 cp docs/getting-started.md crates/mirage-app/assets/fonts/OFL.txt "$contents/Resources/"
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

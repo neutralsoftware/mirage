@@ -27,6 +27,10 @@ th, td { padding: 9px 24px 9px 0; border-bottom: 1px solid var(--line); vertical
 <p>Mirage shows you what a compiled program does. It reads Windows, Linux and macOS programs, turns machine code back into C and lets you name and annotate what you find. A program only runs when you debug it.</p>
 <h2>Open a program</h2>
 <p>Drop a file on the window, press <kbd>⌘O</kbd>, or paste a path into the search field. No file at hand? Choose <strong>Try the sample</strong>.</p>
+<p>To open programs from a terminal on a Mac, put Mirage in the Applications folder and link its command once:</p>
+<pre>sudo mkdir -p /usr/local/bin
+sudo ln -s /Applications/Mirage.app/Contents/Resources/bin/mirage /usr/local/bin/mirage</pre>
+<p>Then <code>mirage path/to/program</code> opens it in a new window, and <code>mirage</code> alone opens the start page. On Windows, add the folder of <code>Mirage.exe</code> to your <code>Path</code> and use the same command.</p>
 <p>Programs are not the only thing you can open:</p>
 <ul><li><strong>Libraries:</strong> <code>.dll</code>, <code>.so</code>, <code>.dylib</code>, and static libraries such as <code>.a</code> and <code>.lib</code>. Mirage links the parts of a static library, so you read it like one program.</li><li><strong>Object files and kernel modules:</strong> <code>.o</code>, <code>.obj</code> and <code>.ko</code>.</li><li><strong>Apps and frameworks for macOS:</strong> drop the whole bundle. If a file has code for several processors, <strong>Read as another processor</strong> in <kbd>⌘K</kbd> switches between them.</li><li><strong>Firmware and other raw bytes:</strong> Mirage asks which processor they are for and where they are loaded, and remembers it.</li></ul>
 <p>Your names, types and comments are saved as you make them, in a <code>.mirage.sqlite</code> file next to the program. The program itself never changes. Everything you opened before is on the start page.</p>
