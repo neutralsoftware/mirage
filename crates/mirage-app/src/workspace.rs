@@ -43,7 +43,7 @@ use crate::project::Project;
 use crate::recents::{Recent, Recents, now};
 use crate::settings::Settings;
 use crate::theme;
-use crate::worker::{Change, Function, LoadError, Program, WorkerHandle};
+use crate::worker::{Change, Function, LoadError, Program, Settling, WorkerHandle};
 
 use dialog::{Dialog, Prompt};
 use hex::Hex;
@@ -219,6 +219,7 @@ pub struct Workspace {
     debug: debug::Debug,
     band: band::Band,
     exporting: Option<(usize, usize)>,
+    settling: Settling,
 }
 
 /// A small program with debug information, built from `shop.c`.
@@ -279,11 +280,13 @@ impl Workspace {
             debug: debug::Debug::default(),
             band: band::Band::default(),
             exporting: None,
+            settling: Settling::default(),
         };
         crate::command::set_vim(this.settings.vim);
         #[cfg(debug_assertions)]
         script::start(window, cx);
         this.watch_edits(cx);
+        this.watch_analysis(cx);
         this.animate(window, cx);
         if let Some(path) = binary {
             this.open_program(path, cx);
@@ -394,6 +397,52 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Follows the analysis of the whole program, and shows what it found when it is done.
+    fn watch_analysis(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let pause = Duration::from_millis(300);
+                cx.background_executor().timer(pause).await;
+                let alive = this.update(cx, |this, cx| {
+                    let settling = this.worker.settling();
+                    if this.settling == settling || this.project.is_none() {
+                        return;
+                    }
+                    let is_new = this.settling.rounds != settling.rounds;
+                    this.settling = settling;
+                    cx.notify();
+                    if is_new && this.opening.is_none() {
+                        this.show_findings(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn show_findings(&mut self, cx: &mut Context<Self>) {
+        self.background(
+            cx,
+            |worker| worker.findings(),
+            |this, found, cx| {
+                let (Ok((functions, types)), Some(project)) = (found, &mut this.project) else {
+                    return;
+                };
+                let program = &mut project.program;
+                // Most edits teach the analysis nothing.
+                if program.functions == functions && program.types == types {
+                    return;
+                }
+                program.functions = functions;
+                program.types = types;
+                this.names_changed(cx);
+            },
+        );
     }
 
     pub fn say(&mut self, message: impl Into<String>) {
@@ -693,6 +742,19 @@ impl Workspace {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
+            // The code reads better once the types of the whole program are known.
+            while !worker.settling().progress.is_done() {
+                let pause = Duration::from_millis(200);
+                cx.background_executor().timer(pause).await;
+                let current = this.update(cx, |this, _| {
+                    this.exporting = Some((0, functions.len()));
+                    this.session == session
+                });
+                if !current.unwrap_or(false) {
+                    let _ = this.update(cx, |this, _| this.exporting = None);
+                    return;
+                }
+            }
             let mut text = header;
             for (n, chunk) in functions.chunks(16).enumerate() {
                 let (worker, chunk) = (worker.clone(), chunk.to_vec());

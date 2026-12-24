@@ -328,6 +328,11 @@ impl Workspace {
                 let frame = since.elapsed().as_millis() as usize / 90;
                 Some(format!("Decompiling {}", art::progress(frame, 10)))
             }
+            _ if !self.settling.progress.is_done() => {
+                let progress = self.settling.progress;
+                let fraction = progress.done as f32 / progress.total.max(1) as f32;
+                Some(format!("Learning types {}", art::bar(fraction, 12)))
+            }
             _ => None,
         };
         let part = |text: String| {

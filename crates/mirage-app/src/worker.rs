@@ -4,9 +4,10 @@
 //! executor and never on the UI thread.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -14,7 +15,7 @@ use mirage_core::{
     Address, AnalysisEngine, BinaryInfo, CallGraph, CoreError, DataModel, DataSymbol,
     Decompilation, EditEntry, EditKind, EditSource, ExportInfo, FlowGraph, FunctionInfo,
     HeuristicReport, ImportInfo, Instruction, LoadOptions, NewEdit, Pattern, ProcessorInfo,
-    ProjectAnnotations, ProjectDb, SourceLocation, StringInfo, TypeLibrary, XrefTable,
+    Progress, ProjectAnnotations, ProjectDb, SourceLocation, StringInfo, TypeLibrary, XrefTable,
     analyze_function_heuristics,
 };
 
@@ -84,11 +85,25 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 #[derive(Clone)]
 pub struct WorkerHandle {
     jobs: Sender<Job>,
+    settling: Arc<Mutex<Settling>>,
 }
+
+/// How far the analysis of the whole program is. It goes on whenever nothing else is to do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settling {
+    pub progress: Progress,
+    /// How often it was finished. Each time, functions and types may have changed.
+    pub rounds: usize,
+}
+
+/// Jobs should not have to wait much longer than this.
+const SLICE: Duration = Duration::from_millis(25);
 
 impl WorkerHandle {
     pub fn spawn(engine: Box<dyn AnalysisEngine>) -> Self {
         let (jobs, queue) = mpsc::channel::<Job>();
+        let settling = Arc::new(Mutex::new(Settling::default()));
+        let shared = settling.clone();
         thread::Builder::new()
             .name("mirage-worker".into())
             // The decompiler recurses deeply on large functions.
@@ -98,13 +113,14 @@ impl WorkerHandle {
                     engine,
                     db: None,
                     problems: Vec::new(),
+                    settling: shared,
                 };
-                while let Ok(job) = queue.recv() {
+                while let Some(job) = worker.next_job(&queue) {
                     job(&mut worker);
                 }
             })
             .expect("failed to start the analysis thread");
-        Self { jobs }
+        Self { jobs, settling }
     }
 
     fn run<R: Send + 'static, E: From<String> + Send + 'static>(
@@ -121,6 +137,20 @@ impl WorkerHandle {
         answer
             .recv()
             .map_err(|_| "The analysis stopped unexpectedly".to_string())?
+    }
+
+    pub fn settling(&self) -> Settling {
+        *lock(&self.settling)
+    }
+
+    /// Functions and types as they are known now.
+    pub fn findings(&self) -> Result<(Arc<Vec<FunctionInfo>>, Arc<TypeLibrary>), String> {
+        self.run(|worker| {
+            Ok((
+                Arc::new(worker.engine.functions().map_err(text)?),
+                Arc::new(worker.engine.types().map_err(text)?),
+            ))
+        })
     }
 
     /// Opens a program. Without options it is read the way it was last time.
@@ -327,6 +357,13 @@ struct Worker {
     db: Option<Project>,
     /// Edits the engine reported as unusable last time.
     problems: Vec<String>,
+    settling: Arc<Mutex<Settling>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn text(error: impl std::fmt::Display) -> String {
@@ -334,6 +371,34 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 impl Worker {
+    /// Waits for something to do, and studies the program until then.
+    fn next_job(&mut self, queue: &Receiver<Job>) -> Option<Job> {
+        loop {
+            let progress = lock(&self.settling).progress;
+            if progress.is_done() {
+                return queue.recv().ok();
+            }
+            match queue.try_recv() {
+                Ok(job) => return Some(job),
+                Err(TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Empty) => self.settle(SLICE),
+            }
+        }
+    }
+
+    fn settle(&self, time: Duration) {
+        // An analysis that fails does not get better by trying again.
+        let progress = self.engine.settle(time).unwrap_or_default();
+        let mut settling = lock(&self.settling);
+        settling.rounds += usize::from(progress.is_done() && !settling.progress.is_done());
+        settling.progress = progress;
+    }
+
+    /// The engine may have something to study again.
+    fn unsettle(&self) {
+        lock(&self.settling).progress = Progress { done: 0, total: 1 };
+    }
+
     fn project(&self) -> Result<&Project, String> {
         self.db.as_ref().ok_or_else(|| "No program is open".into())
     }
@@ -440,6 +505,7 @@ impl Worker {
     fn sync(&mut self) -> Result<Vec<String>, String> {
         let annotations = self.edits()?.annotations;
         self.problems = self.engine.apply_annotations(&annotations).map_err(text)?;
+        self.unsettle();
         Ok(self.problems.clone())
     }
 

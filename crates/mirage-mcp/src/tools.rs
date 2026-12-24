@@ -32,7 +32,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "get_decompile",
-            "description": "Decompile the function at addr to C, with everything a person has accepted applied. Also lists the variables with the slot to use in propose_type and propose_variable_name.",
+            "description": "Decompile the function at addr to C, with everything a person has accepted applied. Also lists the variables with the slot to use in propose_type and propose_variable_name. While types_are_final is false, the types of the whole program are still being worked out, and asking again later gives better code.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

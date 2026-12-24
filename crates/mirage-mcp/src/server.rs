@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mirage_core::{
     AnalysisEngine, EditKind, EditSource, FlowGraph, NewEdit, Pattern, ProjectAnnotations,
@@ -18,6 +19,8 @@ use crate::tools::tool_definitions;
 const DEFAULT_FUNCTION_LIMIT: usize = 500;
 const DEFAULT_DISASM_LIMIT: usize = 128;
 const MAX_DISASM_LIMIT: usize = 4096;
+/// How long a request may wait for the analysis of the whole program. It continues with the next.
+const PATIENCE: Duration = Duration::from_secs(8);
 
 /// Local JSON-RPC 2.0 / MCP tool server backed strictly by `mirage-core`.
 pub struct McpServer {
@@ -384,6 +387,7 @@ impl McpServer {
     fn tool_get_decompile(&self, args: &Value) -> ToolResult {
         let addr = required_addr(args, "addr")?;
         let annotations = self.sync()?;
+        let progress = self.engine.settle(PATIENCE).map_err(internal)?;
         let code = self.engine.decompile_function(addr).map_err(internal)?;
         let locals: Vec<Value> = code
             .locals
@@ -405,6 +409,7 @@ impl McpServer {
             "variables": locals,
             "comment": annotations.comments.get(&addr),
             "source": self.engine.source_location(addr),
+            "types_are_final": progress.is_done(),
         }))
     }
 
