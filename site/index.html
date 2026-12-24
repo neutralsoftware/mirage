@@ -54,24 +54,24 @@ main { padding-bottom: 72px }
 
 <section>
 <h2>The names and types the author gave</h2>
-<p>Mirage reads DWARF and PDB debug information. Functions, variables, structures and enums get their own names back. Without it, prototypes of common C, POSIX and Windows functions still fill in a lot.</p>
+<p>Mirage reads DWARF and PDB debug information. Functions, variables, structures and enums get their own names back. Without it, Mirage still finds structures, and knows the C library, the Win32 API, Apple's frameworks and C++ containers such as <code>std::string</code>.</p>
 <div class="pair">
-<div><p>Stripped</p><pre>void sub_1010794(char *param_1, dword param_2)
+<div><p>Stripped</p><pre>struct_1001760 *sub_1001760(char *src, int param_2)
 {
-  char *pcVar1;
+  struct_1001760 *dst;
   
-  pcVar1 = calloc(1, 0x30);
-  if (pcVar1 == NULL) {
+  dst = calloc(1, 0x30);
+  if (dst == NULL) {
     fwrite(&quot;out of memory\n&quot;, 0xe, 1, stderr);
     exit(1);
   }
-  pcVar1 = strncpy(pcVar1, param_1, 0x1f);
-  *(dword *)(pcVar1 + 0x20) = param_2;
-  pcVar1[0x24] = &#x27;\x01&#x27;;
-  pcVar1[0x25] = &#x27;\0&#x27;;
-  pcVar1[0x26] = &#x27;\0&#x27;;
-  pcVar1[0x27] = &#x27;\0&#x27;;
-  return;
+  strncpy((char *)dst, src, 0x1f);
+  dst-&gt;field_20 = param_2;
+  dst-&gt;field_24 = 1;
+  dst-&gt;field_25 = 0;
+  dst-&gt;field_26 = 0;
+  dst-&gt;field_27 = 0;
+  return dst;
 }</pre></div>
 <div><p>With debug information</p><pre>Item *item_new(char *name, int price)
 {
@@ -88,6 +88,12 @@ main { padding-bottom: 72px }
   return dst;
 }</pre></div>
 </div>
+</section>
+
+<section>
+<h2>Look for everything at once</h2>
+<p>Paste a list of names, texts, numbers or byte patterns. Mirage searches the whole program for all of them, C code included, and exports what it finds.</p>
+<img class="shot" src="search.webp" width="2000" height="1250" loading="lazy" alt="The search of Mirage: a list of terms with how often each was found, and the places grouped by function with the matches highlighted.">
 </section>
 
 <section class="graph">
@@ -134,10 +140,11 @@ main { padding-bottom: 72px }
 <h2>Made for long sessions</h2>
 <dl>
 <dt>One search box</dt><dd>Press ⌘K to find functions, strings, types and commands.</dd>
+<dt>Objective-C as written</dt><dd>Messages, classes, properties and literals of Mac programs read like their source.</dd>
 <dt>Edits everywhere at once</dt><dd>Rename a function, give a variable a type or import a C header. Every use changes, and everything can be undone.</dd>
 <dt>Libraries included</dt><dd>Open DLLs, static libraries and frameworks, follow an import into them, and recognize their functions in stripped programs.</dd>
 <dt>Patches you can undo</dt><dd>Change an instruction, see the new C code at once and save a patched copy.</dd>
-<dt>AI that asks first</dt><dd>Codex, Claude or Antigravity explores the program with you, on your own account. It suggests names, types and patches. Nothing changes until you accept it.</dd>
+<dt>AI that asks first</dt><dd>Codex, Claude or Antigravity explores the program with you, on your own account and with the model you choose. It suggests names, types and patches. Nothing changes until you accept it.</dd>
 <dt>Your files stay yours</dt><dd>Programs are never changed, and only run when you debug them. Your work is saved in a file next to them.</dd>
 </dl>
 </section>

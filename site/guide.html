@@ -31,7 +31,7 @@ th, td { padding: 9px 24px 9px 0; border-bottom: 1px solid var(--line); vertical
 <ul><li><strong>Libraries:</strong> <code>.dll</code>, <code>.so</code>, <code>.dylib</code>, and static libraries such as <code>.a</code> and <code>.lib</code>. Mirage links the parts of a static library, so you read it like one program.</li><li><strong>Object files and kernel modules:</strong> <code>.o</code>, <code>.obj</code> and <code>.ko</code>.</li><li><strong>Apps and frameworks for macOS:</strong> drop the whole bundle. If a file has code for several processors, <strong>Read as another processor</strong> in <kbd>⌘K</kbd> switches between them.</li><li><strong>Firmware and other raw bytes:</strong> Mirage asks which processor they are for and where they are loaded, and remembers it.</li></ul>
 <p>Your names, types and comments are saved as you make them, in a <code>.mirage.sqlite</code> file next to the program. The program itself never changes. Everything you opened before is on the start page.</p>
 <h2>Find your way</h2>
-<p><code>main</code> opens first when Mirage can find it. These three keys take you almost everywhere:</p>
+<p><code>main</code> or <code>WinMain</code> opens first when Mirage can find it. These three keys take you almost everywhere:</p>
 <table><tr><th>Key</th><th>What it does</th></tr>
 <tr><td><kbd>⌘K</kbd></td><td>Search functions, strings, types and commands</td></tr>
 <tr><td>Enter</td><td>Follow what is under the cursor</td></tr>
@@ -42,7 +42,12 @@ th, td { padding: 9px 24px 9px 0; border-bottom: 1px solid var(--line); vertical
 <h2>Read a stripped program</h2>
 <p>Without names, start from what the program cannot hide:</p>
 <ol><li>Open Strings with <kbd>⌘6</kbd> and look for a message you have seen the program print.</li><li>Press X to list the code that uses it, then Enter to go there.</li><li>Or open Imports with <kbd>⌘7</kbd>. Whatever calls <code>CreateFileW</code> or <code>recv</code> is a good place to look.</li><li>Rename what you understand with N. The new name shows up everywhere at once, so the next function is easier to read.</li></ol>
-<p>Mirage knows the prototypes of common C, POSIX and Windows functions, so their arguments have the right types. It also finds out which arguments a <code>printf</code> takes from its format string.</p>
+<p>Mirage knows what the platforms offer, so calls have their real arguments, structures and constants even without debug information:</p>
+<ul><li><strong>C and POSIX:</strong> the common functions. Which arguments a <code>printf</code> takes comes from its format string.</li><li><strong>Windows:</strong> the Win32 API with its structures, flags, error codes and COM interfaces, such as <code>CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, …)</code>.</li><li><strong>macOS:</strong> the C functions, classes and methods of the common frameworks. Objective-C reads as <code>[array addObject:item]</code>. Calls that only count references are left out.</li><li><strong>C++:</strong> <code>std::string</code>, <code>std::vector</code>, <code>std::map</code>, smart pointers and more, in the layouts of Clang, GCC and Visual Studio.</li></ul>
+<h2>Search for many things at once</h2>
+<p>Press <kbd>⇧⌘F</kbd> and type what to look for, one thing per line: names, text, numbers, or bytes with <code>??</code> for unknown ones, such as <code>48 8b ?? 05</code>. Shift Enter starts a line, Enter searches. <strong>From a file</strong> takes a list, such as function names or indicators from a report.</p>
+<p>Choose where to look: names, strings, types, comments, bytes, assembly and C code. Reading the C code of a large program takes a moment. Results appear while it goes on.</p>
+<p>The list on the left says how often each thing was found, and a click leaves only its results. Double-click a result to go there. <strong>Export</strong> saves them all as a table.</p>
 <h2>Work with libraries</h2>
 <p>Imports lists what a program takes from which library. Press <kbd>⌘Enter</kbd> on one to open that library at the function, if the file is on this computer.</p>
 <p>Static libraries become part of the program, and a stripped program does not say which functions came from them. If you have the library, or any program with names that contains it, open it and choose <strong>Recognize these functions in other programs</strong> from <kbd>⌘K</kbd>. From then on Mirage names the same functions wherever it finds them and marks them with L.</p>
@@ -62,12 +67,11 @@ th, td { padding: 9px 24px 9px 0; border-bottom: 1px solid var(--line); vertical
     uint16_t length;
     uint8_t  data[64];
 };</pre>
-<p>Then select a variable, press Y and enter <code>struct Packet *</code>. Offsets such as <code>*(param_1 + 2)</code> turn into <code>packet-&gt;length</code>.</p>
+<p>Then select a variable, press Y and enter <code>struct Packet *</code>. Offsets such as <code>*(param_1 + 2)</code> turn into <code>packet-&gt;length</code>. Types of Windows and macOS such as <code>WIN32_FIND_DATAW</code> or <code>NSArray *</code> are there without a header.</p>
 <h2>See the shape of a function</h2>
 <p><kbd>⌘3</kbd> draws the function as a graph. Green lines are taken jumps, red lines are the way on when a condition is false. Scroll to move around. <strong>Copy as text</strong> gives you a drawing that fits in a comment or an issue.</p>
 <p><kbd>⌘4</kbd> draws who calls whom, in both directions. <kbd>⌘5</kbd> shows the bytes.</p>
-<h2>Find and change bytes</h2>
-<p><kbd>⇧⌘F</kbd> finds bytes or text anywhere in the program. Write <code>??</code> for bytes you do not know, such as <code>48 8b ?? 05</code>.</p>
+<h2>Change bytes</h2>
 <p>To change what a program does, select an instruction and press E to write other bytes, or choose <strong>Replace with NOPs</strong> from <kbd>⌘K</kbd>. The assembly and the C code follow at once. Changes are part of your project, so <kbd>⌘Z</kbd> takes them back. <strong>Save a patched copy</strong> with <kbd>⇧⌘S</kbd> writes a new file.</p>
 <p>macOS and Windows may refuse a changed program that was signed. On macOS, sign it again with <code>codesign -f -s - file</code>.</p>
 <h2>Debug a program</h2>
@@ -94,6 +98,7 @@ qemu-aarch64 -g 1234 ./program</pre>
 <tr><td>Codex</td><td><code>codex login</code></td></tr>
 <tr><td>Claude</td><td><code>claude auth login</code></td></tr>
 <tr><td>Antigravity</td><td><code>agy login</code></td></tr></table>
+<p>The box where you type shows which model answers. Click it, or press <kbd>⇧⌘M</kbd>, to choose another one and how long it may think. More thinking takes longer and uses more of your plan. A model that is not in the list works too: type its name.</p>
 <p>The assistant looks around in the program by itself: it reads functions, follows calls, searches strings and bytes. You see every step, and a click takes you to the same place. What it reads is sent to the company behind it, so think twice before you ask about a program you may not share. Nothing is sent before your first question.</p>
 <p>Answers never change your project on their own. Suggested names, types, comments and patches wait under Proposals until you accept them. The assistant cannot run commands, change files or debug.</p>
 <p>Other AI tools can connect too, with the <code>mirage-mcp</code> server that comes with Mirage:</p>
@@ -101,7 +106,7 @@ qemu-aarch64 -g 1234 ./program</pre>
 <h2>Take your work with you</h2>
 <p><strong>Export all C code</strong> with <kbd>⌘E</kbd> writes one file with every type and function. For a single function, use <strong>Copy C code</strong>, <strong>Copy assembly</strong> or <strong>Copy graph as text</strong> from <kbd>⌘K</kbd>.</p>
 <h2>Make it yours</h2>
-<p><kbd>⌘,</kbd> opens the settings: light or dark, code size, instruction bytes and Vim keys. Press ? to see every shortcut.</p>
+<p><kbd>⌘,</kbd> opens the settings: light or dark, whether the desktop shines through the window, code size, instruction bytes and Vim keys. Press ? to see every shortcut.</p>
 <p>On Windows, press Ctrl instead of ⌘.</p>
 </main>
 </html>

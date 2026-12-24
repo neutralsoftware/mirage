@@ -17,7 +17,7 @@ Your names, types and comments are saved as you make them, in a `.mirage.sqlite`
 
 ## Find your way
 
-`main` opens first when Mirage can find it. These three keys take you almost everywhere:
+`main` or `WinMain` opens first when Mirage can find it. These three keys take you almost everywhere:
 
 | Key | What it does |
 | --- | --- |
@@ -40,7 +40,20 @@ Without names, start from what the program cannot hide:
 3. Or open Imports with Cmd 7. Whatever calls `CreateFileW` or `recv` is a good place to look.
 4. Rename what you understand with N. The new name shows up everywhere at once, so the next function is easier to read.
 
-Mirage knows the prototypes of common C, POSIX and Windows functions, so their arguments have the right types. It also finds out which arguments a `printf` takes from its format string.
+Mirage knows what the platforms offer, so calls have their real arguments, structures and constants even without debug information:
+
+- **C and POSIX:** the common functions. Which arguments a `printf` takes comes from its format string.
+- **Windows:** the Win32 API with its structures, flags, error codes and COM interfaces, such as `CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, …)`.
+- **macOS:** the C functions, classes and methods of the common frameworks. Objective-C reads as `[array addObject:item]`. Calls that only count references are left out.
+- **C++:** `std::string`, `std::vector`, `std::map`, smart pointers and more, in the layouts of Clang, GCC and Visual Studio.
+
+## Search for many things at once
+
+Press Cmd Shift F and type what to look for, one thing per line: names, text, numbers, or bytes with `??` for unknown ones, such as `48 8b ?? 05`. Shift Enter starts a line, Enter searches. **From a file** takes a list, such as function names or indicators from a report.
+
+Choose where to look: names, strings, types, comments, bytes, assembly and C code. Reading the C code of a large program takes a moment. Results appear while it goes on.
+
+The list on the left says how often each thing was found, and a click leaves only its results. Double-click a result to go there. **Export** saves them all as a table.
 
 ## Work with libraries
 
@@ -74,7 +87,7 @@ struct Packet {
 };
 ```
 
-Then select a variable, press Y and enter `struct Packet *`. Offsets such as `*(param_1 + 2)` turn into `packet->length`.
+Then select a variable, press Y and enter `struct Packet *`. Offsets such as `*(param_1 + 2)` turn into `packet->length`. Types of Windows and macOS such as `WIN32_FIND_DATAW` or `NSArray *` are there without a header.
 
 ## See the shape of a function
 
@@ -82,9 +95,7 @@ Cmd 3 draws the function as a graph. Green lines are taken jumps, red lines are 
 
 Cmd 4 draws who calls whom, in both directions. Cmd 5 shows the bytes.
 
-## Find and change bytes
-
-Cmd Shift F finds bytes or text anywhere in the program. Write `??` for bytes you do not know, such as `48 8b ?? 05`.
+## Change bytes
 
 To change what a program does, select an instruction and press E to write other bytes, or choose **Replace with NOPs** from Cmd K. The assembly and the C code follow at once. Changes are part of your project, so Cmd Z takes them back. **Save a patched copy** with Cmd Shift S writes a new file.
 
@@ -132,6 +143,8 @@ Press A in a function to talk about it. Mirage works with the command line tool 
 | Claude | `claude auth login` |
 | Antigravity | `agy login` |
 
+The box where you type shows which model answers. Click it, or press Cmd Shift M, to choose another one and how long it may think. More thinking takes longer and uses more of your plan. A model that is not in the list works too: type its name.
+
 The assistant looks around in the program by itself: it reads functions, follows calls, searches strings and bytes. You see every step, and a click takes you to the same place. What it reads is sent to the company behind it, so think twice before you ask about a program you may not share. Nothing is sent before your first question.
 
 Answers never change your project on their own. Suggested names, types, comments and patches wait under Proposals until you accept them. The assistant cannot run commands, change files or debug.
@@ -148,4 +161,4 @@ mirage-mcp --binary path/to/program
 
 ## Make it yours
 
-Cmd , opens the settings: light or dark, code size, instruction bytes and Vim keys. Press ? to see every shortcut.
+Cmd , opens the settings: light or dark, whether the desktop shines through the window, code size, instruction bytes and Vim keys. Press ? to see every shortcut.

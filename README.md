@@ -7,13 +7,15 @@ Mirage is a desktop app for reverse engineering on macOS and Windows. It opens p
 ![A function in Mirage, as assembly and as C](site/app-dark.webp)
 
 - **Names and types from debug information.** DWARF and PDB give functions, variables, structures and enums their own names. Rust, C++, MSVC and Go names are readable.
-- **Prototypes of common C, POSIX and Windows functions**, also for stripped programs.
+- **The types of the platforms**, also for stripped programs: the C library, the Win32 API with its flags and COM interfaces, Apple's frameworks, and C++ containers such as `std::string`.
+- **Objective-C as Objective-C.** Messages, classes, properties, literals and blocks. Swift names are readable.
+- **Search for many things at once** in names, strings, types, comments, bytes, assembly and C, as text or regular expressions.
 - **Assembly and C side by side**, with references, a function graph, a call tree, hex, strings, imports, exports and data.
 - **Libraries.** Opens DLLs, shared objects, static libraries, object files and macOS bundles, follows imports into them, and recognizes library functions in stripped programs.
 - **A live debugger** with breakpoints, steps, registers, the call stack, threads and memory, next to the C code. Works with native programs and with every GDB server, such as QEMU or a debug probe.
-- **Byte search and patches.** Change instructions, see the new C code at once and save a patched copy.
+- **Patches.** Change instructions, see the new C code at once and save a patched copy.
 - **Your own names, types and comments.** Types are written in C or imported from a header. Everything can be undone.
-- **AI that asks first.** Codex, Claude or Antigravity explores the program with you, through the command line tool and account you already have. Other tools connect over MCP.
+- **AI that asks first.** Codex, Claude or Antigravity explores the program with you, through the command line tool and account you already have, with the model you choose. Other tools connect over MCP.
 
 New here? Read [Getting started](docs/getting-started.md). On Windows, press Ctrl where it says Cmd.
 
@@ -77,7 +79,7 @@ mirage-mcp --binary path/to/program [--db path/to/project.sqlite]
 | --- | --- |
 | `get_binary_info`, `list_functions`, `list_strings`, `list_imports`, `list_types` | `propose_rename`, `propose_signature` |
 | `get_disasm`, `get_decompile`, `get_xrefs` | `propose_variable_name`, `propose_type` |
-| `read_bytes`, `find_bytes` | `propose_patch` |
+| `search`, `read_bytes`, `find_bytes` | `propose_patch` |
 | `get_flow_graph`, `get_call_graph`, `get_call_tree`, `get_type_heuristics` | `propose_declaration`, `propose_comment` |
 
 Nothing a tool proposes changes the project until you accept it under Proposals.
@@ -86,7 +88,7 @@ Nothing a tool proposes changes the project until you accept it under Proposals.
 
 | Crate | What is in it |
 | --- | --- |
-| `mirage-core` | The `AnalysisEngine` trait, C types and their parser, library prototypes, text graphs and the project database |
+| `mirage-core` | The `AnalysisEngine` trait, C and C++ types and their parsers, library prototypes, the catalogs of Windows and macOS, search, text graphs and the project database |
 | `mirage-ghidra` | Loading, function discovery, debug information, disassembly and decompilation |
 | `mirage-debug` | The debugger: GDB's remote protocol, Windows' debugging functions, call stacks |
 | `mirage-mcp` | The MCP server |
@@ -102,3 +104,9 @@ cargo clippy --workspace --all-targets
 Some debugger tests need `qemu-system-*` or, on Linux, `gdbserver`. They are skipped without them.
 
 [How the interface looks and why](docs/ui-direction.md) is worth reading before you change it. Debug builds can be driven with `MIRAGE_SCRIPT`, see [script.rs](crates/mirage-app/src/workspace/script.rs).
+
+[winapi.py](tools/winapi.py) and [appleapi.py](tools/appleapi.py) make the catalogs of Windows and macOS again from newer sources.
+
+## Thanks to
+
+The decompiler is Ghidra's, by the NSA (Apache-2.0), in the Rust port [ghidra-decompiler](https://crates.io/crates/ghidra-decompiler). The declarations of Windows come from [windows-bindgen](https://crates.io/crates/windows-bindgen) by Microsoft (MIT or Apache-2.0), those of macOS from [objc2](https://crates.io/crates/objc2) (Zlib, Apache-2.0 or MIT).
