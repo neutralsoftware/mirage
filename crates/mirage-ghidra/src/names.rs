@@ -101,6 +101,47 @@ const OBJECTS: &[(&str, &str)] = &[
     ("std::wstring", "text"),
     ("std::ostream", "stream"),
     ("std::istream", "stream"),
+    ("MSG", "msg"),
+    ("RECT", "rect"),
+    ("POINT", "point"),
+    ("PAINTSTRUCT", "ps"),
+    ("SYSTEMTIME", "systemTime"),
+    ("FILETIME", "fileTime"),
+    ("SECURITY_ATTRIBUTES", "securityAttributes"),
+    ("CRITICAL_SECTION", "criticalSection"),
+    ("SYSTEM_INFO", "systemInfo"),
+    ("MEMORY_BASIC_INFORMATION", "memoryInfo"),
+    ("PROCESS_INFORMATION", "processInfo"),
+    ("OVERLAPPED", "overlapped"),
+    ("WSADATA", "wsaData"),
+    ("CONTEXT", "context"),
+    ("GUID", "guid"),
+    ("TOKEN_PRIVILEGES", "privileges"),
+    ("SERVICE_STATUS", "serviceStatus"),
+    ("BITMAPINFOHEADER", "bitmapInfo"),
+    ("IUnknown", "unknown"),
+    ("WNDCLASSEXW", "wndClass"),
+    ("WNDCLASSEXA", "wndClass"),
+    ("WNDCLASSW", "wndClass"),
+    ("WNDCLASSA", "wndClass"),
+    ("WIN32_FIND_DATAW", "findData"),
+    ("WIN32_FIND_DATAA", "findData"),
+    ("STARTUPINFOW", "startupInfo"),
+    ("STARTUPINFOA", "startupInfo"),
+    ("STARTUPINFOEXW", "startupInfo"),
+    ("STARTUPINFOEXA", "startupInfo"),
+    ("PROCESSENTRY32W", "processEntry"),
+    ("PROCESSENTRY32A", "processEntry"),
+    ("MODULEENTRY32W", "moduleEntry"),
+    ("MODULEENTRY32A", "moduleEntry"),
+    ("OPENFILENAMEW", "openFileName"),
+    ("OPENFILENAMEA", "openFileName"),
+    ("NOTIFYICONDATAW", "notifyIcon"),
+    ("NOTIFYICONDATAA", "notifyIcon"),
+    ("OSVERSIONINFOW", "versionInfo"),
+    ("OSVERSIONINFOA", "versionInfo"),
+    ("OSVERSIONINFOEXW", "versionInfo"),
+    ("OSVERSIONINFOEXA", "versionInfo"),
 ];
 
 const RESERVED: &[&str] = &[
@@ -155,6 +196,14 @@ fn from_type(ty: &str) -> Option<String> {
     if !is_class || !(3..=24).contains(&last.len()) {
         return None;
     }
+    // Interfaces: `IShellLinkW` is a shell link.
+    let is_interface = last.starts_with('I')
+        && last[1..].starts_with(|c: char| c.is_ascii_uppercase())
+        && last[2..].starts_with(|c: char| c.is_ascii_lowercase());
+    let last = match is_interface {
+        true => last[1..].trim_end_matches(['W', 'A']),
+        false => last,
+    };
     let mut chars = last.chars();
     let first = chars.next()?.to_ascii_lowercase();
     Some(std::iter::once(first).chain(chars).collect())

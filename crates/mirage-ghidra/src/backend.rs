@@ -3,13 +3,13 @@
 //! Symbols are declared lazily. Before a function is decompiled, everything it refers to is
 //! looked up and declared, so opening a program costs the same with and without debug information.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ghidra_decompiler::address::{Address as GhidraAddress, Range};
 use ghidra_decompiler::architecture::{Architecture, ELEM_READONLY};
 use ghidra_decompiler::database::{Database, ScopeId, Symbol, SymbolId};
 use ghidra_decompiler::error::{Error, Result};
-use ghidra_decompiler::fspec::{EffectRecord, FuncProto, PrototypePieces};
+use ghidra_decompiler::fspec::{EffectRecord, FuncProto, ProtoModel, PrototypePieces};
 use ghidra_decompiler::funcdata::Funcdata;
 use ghidra_decompiler::globalcontext::TrackedContext;
 use ghidra_decompiler::marshal::{Decoder as _, ElementId, XmlDecode};
@@ -20,18 +20,20 @@ use ghidra_decompiler::options::{self, OptionDatabase};
 use ghidra_decompiler::program::{Program, SymbolLoading};
 use ghidra_decompiler::types::{TypeFactory, TypeField, TypeId, TypeMetatype};
 use ghidra_decompiler::varnode::Varnode;
+use mirage_core::catalog::Catalog;
 use mirage_core::cxx::{self, Runtime};
 use mirage_core::{
-    Address, ArchKind, CType, CodeLine, CodeToken, CoreError, CoreResult, DataModel, Decompilation,
-    FuncSig, LocalVar, Param, TokenKind, TypeKind, TypeLibrary,
+    Address, ArchKind, BinaryFormat, CType, CodeLine, CodeToken, CoreError, CoreResult, DataModel,
+    Decompilation, FuncSig, LocalVar, Param, TokenKind, TypeDef, TypeKind, TypeLibrary,
 };
 
+use crate::idioms;
 use crate::image::Image;
 use crate::lift::Lifter;
 use crate::markup::{self, Node};
 use crate::names;
 use crate::shapes::Study;
-use crate::study::{self, Allocators};
+use crate::study::{self, Known};
 use crate::sweep::Conventions;
 
 /// A variable at a fixed offset from the stack pointer on entry.
@@ -44,12 +46,23 @@ pub struct StackLocal {
     pub is_learned: bool,
 }
 
+/// What happens to arguments on the stack of 32-bit Windows, where conventions differ.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cleanup {
+    #[default]
+    Unknown,
+    /// The function takes this many bytes off when it returns.
+    Bytes(u16),
+    /// It takes off what its prototype says.
+    Everything,
+}
+
 /// What the decompiler should know about one function.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FunctionFacts {
     pub name: String,
     pub sig: Option<FuncSig>,
-    pub stdcall: bool,
+    pub cleanup: Cleanup,
     pub locals: Vec<StackLocal>,
 }
 
@@ -108,6 +121,9 @@ fn main_register(arch: ArchKind) -> Option<(&'static str, Option<u64>)> {
     })
 }
 
+/// How many pointers to follow from where a type of the platform is mentioned.
+const MOST_HOPS: usize = 4;
+
 pub struct Backend {
     program: Program,
     model: DataModel,
@@ -115,6 +131,15 @@ pub struct Backend {
     own_register: Option<&'static str>,
     types: TypeLibrary,
     runtime: Runtime,
+    /// Types of the platform, which are defined when something first mentions them.
+    catalog: Option<Catalog>,
+    /// Those that were, with the number of pointers that led there.
+    described: BTreeMap<String, usize>,
+    hops: usize,
+    /// The functions of the platform clean up their own arguments.
+    has_stdcall: bool,
+    /// Whether the type that is being lowered belongs to the platform.
+    in_platform: bool,
     lowered: HashMap<String, TypeId>,
     functions: HashMap<Address, SymbolId>,
     declared: HashMap<Address, FunctionFacts>,
@@ -233,6 +258,11 @@ impl Backend {
             model: image.data_model(),
             types: TypeLibrary::default(),
             runtime: Runtime::default(),
+            catalog: None,
+            described: BTreeMap::new(),
+            hops: 0,
+            has_stdcall: image.info.format == BinaryFormat::Pe32,
+            in_platform: false,
             lowered: HashMap::new(),
             functions: HashMap::new(),
             declared: HashMap::new(),
@@ -340,13 +370,33 @@ impl Backend {
     }
 
     /// Replaces the known types. Call before anything is declared.
-    pub fn set_types(&mut self, types: TypeLibrary, runtime: Runtime) {
+    pub fn set_types(&mut self, types: TypeLibrary, runtime: Runtime, catalog: Option<Catalog>) {
         self.types = types;
         self.runtime = runtime;
+        self.catalog = catalog;
+    }
+
+    /// Names of the types that came from the catalog of the platform.
+    pub fn described(&self) -> impl Iterator<Item = &String> {
+        let near = self
+            .described
+            .iter()
+            .filter(|(_, hops)| **hops != usize::MAX);
+        near.map(|(name, _)| name)
+    }
+
+    fn is_platform(&self, name: &str) -> bool {
+        self.catalog.is_some_and(|catalog| catalog.has_type(name))
     }
 
     /// Classes of the C++ standard library are described when something first mentions them.
     fn describe(&mut self, name: &str) {
+        if let Some(catalog) = self.catalog
+            && self.types.types.get(name).is_none_or(TypeDef::is_open)
+            && catalog.define(name, &mut self.types)
+        {
+            return;
+        }
         let Some(described) = cxx::layout(name, self.runtime, self.model) else {
             return;
         };
@@ -490,7 +540,7 @@ impl Backend {
             }
         };
         let previous = self.declared.get(&address).cloned().unwrap_or_default();
-        if previous.sig != facts.sig {
+        if previous.sig != facts.sig || previous.cleanup != facts.cleanup {
             self.set_signature(symbol, facts)?;
         }
         if previous.locals != facts.locals {
@@ -502,7 +552,7 @@ impl Backend {
 
     fn set_signature(&mut self, symbol: SymbolId, facts: &FunctionFacts) -> Result<()> {
         let pieces = match &facts.sig {
-            Some(sig) => Some(self.pieces(&facts.name, sig, facts.stdcall)?),
+            Some(sig) => Some(self.pieces(&facts.name, sig, None)?),
             None => None,
         };
         let noreturn = facts.sig.as_ref().is_some_and(|sig| sig.noreturn);
@@ -510,9 +560,11 @@ impl Backend {
             .sig
             .as_ref()
             .is_some_and(|sig| sig.ret == CType::Unstated);
+        let cleanup = facts.cleanup;
         self.arch().with_function(symbol, |fd, glb| match pieces {
             Some(pieces) => {
                 lock_prototype(fd, glb, &pieces)?;
+                clean_up(fd, glb, cleanup);
                 if is_unstated {
                     let mut proto = std::mem::take(fd.get_func_proto_mut());
                     proto.set_output_lock(false, glb);
@@ -523,12 +575,18 @@ impl Backend {
             }
             None => {
                 unlock_prototype(fd, glb);
+                clean_up(fd, glb, cleanup);
                 Ok(())
             }
         })
     }
 
-    fn pieces(&mut self, name: &str, sig: &FuncSig, stdcall: bool) -> Result<PrototypePieces> {
+    fn pieces(
+        &mut self,
+        name: &str,
+        sig: &FuncSig,
+        model: Option<&str>,
+    ) -> Result<PrototypePieces> {
         let mut intypes = Vec::new();
         let mut innames = Vec::new();
         for (n, param) in sig.params.iter().enumerate() {
@@ -540,10 +598,7 @@ impl Backend {
         }
         let outtype = Some(self.lower(&sig.ret)?);
         let glb = self.arch();
-        let model = (stdcall && !sig.variadic)
-            .then_some("__stdcall")
-            .and_then(|name| glb.get_model(name))
-            .or(glb.defaultfp);
+        let model = model.and_then(|name| glb.get_model(name)).or(glb.defaultfp);
         Ok(PrototypePieces {
             model,
             name: name.to_string(),
@@ -754,10 +809,16 @@ impl Backend {
                 types.get_type_array(array_len(*size)?, byte)
             }
             CType::Pointer(target) => {
-                let target = self.lower(target)?;
+                let hop = usize::from(matches!(**target, CType::Named(_)));
+                self.hops += hop;
+                let target = match &**target {
+                    CType::Named(name) if self.is_far(name) => self.mention(name),
+                    target => self.lower(target),
+                };
+                self.hops -= hop;
                 self.arch()
                     .types_mut()?
-                    .get_type_pointer(pointer, target, 1)
+                    .get_type_pointer(pointer, target?, 1)
             }
             CType::Array(element, len) => {
                 let element = self.lower(element)?;
@@ -766,17 +827,69 @@ impl Backend {
                     .get_type_array(array_len(*len)?, element)
             }
             CType::Function(sig) => {
-                let pieces = self.pieces("", sig, false)?;
+                // Only what belongs to the platform removes its own arguments.
+                let is_plain = self.has_stdcall && !self.in_platform;
+                let pieces = self.pieces("", sig, is_plain.then_some("__cdecl"))?;
                 TypeFactory::get_type_code_proto(self.arch(), &pieces)
             }
             CType::Named(name) => self.lower_named(name),
         }
     }
 
-    fn lower_named(&mut self, name: &str) -> Result<TypeId> {
+    /// Everything on a platform leads to everything else in the end. Structures that are this many
+    /// pointers away stay a name until something closer mentions them.
+    fn is_far(&self, name: &str) -> bool {
+        self.hops > MOST_HOPS
+            && (self.lowered.contains_key(name)
+                || (self.catalog.is_some_and(|catalog| catalog.has_struct(name))
+                    && self.types.types.get(name).is_none_or(TypeDef::is_open)))
+    }
+
+    fn mention(&mut self, name: &str) -> Result<TypeId> {
         if let Some(&id) = self.lowered.get(name) {
             return Ok(id);
         }
+        let id = self.arch().types_mut()?.get_type_struct(name)?;
+        self.described.insert(name.to_string(), usize::MAX);
+        self.lowered.insert(name.to_string(), id);
+        Ok(id)
+    }
+
+    fn lower_named(&mut self, name: &str) -> Result<TypeId> {
+        let lowered = self.lowered.get(name).copied();
+        let reached = self.described.get(name).copied();
+        if let Some(id) = lowered
+            && reached.is_none_or(|hops| hops <= self.hops)
+        {
+            return Ok(id);
+        }
+        if !self.is_platform(name) {
+            return self.define_named(name);
+        }
+        self.described.insert(name.to_string(), self.hops);
+        let before = std::mem::replace(&mut self.in_platform, true);
+        let id = match (lowered, reached) {
+            // Known, but what it leads to may not be.
+            (Some(id), Some(hops)) if hops != usize::MAX => {
+                let parts: Vec<CType> = match self.types.types.get(name).map(|def| &def.kind) {
+                    Some(TypeKind::Typedef(target)) => vec![target.clone()],
+                    Some(TypeKind::Struct { fields, .. } | TypeKind::Union { fields, .. }) => {
+                        fields.iter().map(|field| field.ty.clone()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                parts
+                    .iter()
+                    .try_for_each(|part| self.lower(part).map(|_| ()))
+                    .map(|()| id)
+            }
+            _ => self.define_named(name),
+        };
+        self.in_platform = before;
+        id
+    }
+
+    fn define_named(&mut self, name: &str) -> Result<TypeId> {
         self.describe(name);
         let kind = self
             .types
@@ -909,6 +1022,8 @@ impl Backend {
             .map(|&at| self.code_address(at))
             .collect::<Result<Vec<_>>>()?;
         self.arch().with_function(symbol, |fd, _| {
+            // What earlier rounds thought of calls may depend on types that have changed.
+            fd.get_override().clear();
             for site in &sites {
                 fd.get_override().insert_flow_override(site, "callreturn")?;
             }
@@ -987,6 +1102,7 @@ impl Backend {
         names::improve(&mut out, &chosen.collect(), |callee| {
             around.parameters(callee)
         });
+        idioms::apply(&mut out, self.catalog.is_some());
         // The signature is the first thing in the listing.
         out.signature = signature_of(&out);
         Ok(out)
@@ -999,7 +1115,7 @@ impl Backend {
         address: Address,
         leaves: &[Address],
         is_open: bool,
-        allocators: &Allocators,
+        known: &Known,
     ) -> CoreResult<Study> {
         guard(address, || {
             self.mark_tail_calls(address, leaves)?;
@@ -1017,7 +1133,7 @@ impl Backend {
                 if fd.has_no_code() {
                     return Err(Error::Lowlevel("there is no code here".into()));
                 }
-                let result = analyze(fd, glb).map(|()| study::read(fd, glb, allocators));
+                let result = analyze(fd, glb).map(|()| study::read(fd, glb, known));
                 glb.clear_analysis(fd);
                 result
             });
@@ -1030,15 +1146,9 @@ impl Backend {
 
     /// Adds structures that were found in the code. Known types stay as they are.
     pub fn add_types(&mut self, found: &TypeLibrary) -> CoreResult<()> {
-        let is_open = |types: &TypeLibrary, name: &str| {
-            types
-                .types
-                .get(name)
-                .is_none_or(|def| def.kind == TypeKind::Opaque)
-        };
         let mut unfinished = Vec::new();
         for (name, def) in &found.types {
-            if !is_open(&self.types, name) {
+            if !self.types.types.get(name).is_none_or(TypeDef::is_open) {
                 continue;
             }
             self.types.types.insert(name.clone(), def.clone());
@@ -1109,7 +1219,7 @@ impl Backend {
                 ty,
             }));
             sig.variadic = false;
-            let mut pieces = self.pieces(&facts.name, &sig, facts.stdcall)?;
+            let mut pieces = self.pieces(&facts.name, &sig, None)?;
             pieces.first_var_arg_slot = fixed as i32;
             self.arch().with_function(symbol, |fd, glb| {
                 let nothing = glb.types_mut()?.get_type_void()?;
@@ -1119,6 +1229,9 @@ impl Backend {
                 }
                 proto.set_pieces(&pieces, glb)?;
                 proto.set_dotdotdot(false);
+                if proto.get_model_extra_pop(glb) == ProtoModel::EXTRAPOP_UNKNOWN {
+                    proto.set_extra_pop(4);
+                }
                 fd.get_override()
                     .insert_proto_override(&site, Box::new(proto));
                 Ok(())
@@ -1225,6 +1338,19 @@ fn lock_prototype(
     result
 }
 
+/// Callers would have to guess what a function does to the stack.
+fn clean_up(fd: &mut Funcdata, glb: &mut Architecture, cleanup: Cleanup) {
+    let mut proto = std::mem::take(fd.get_func_proto_mut());
+    if proto.get_model_extra_pop(glb) == ProtoModel::EXTRAPOP_UNKNOWN {
+        match cleanup {
+            Cleanup::Unknown => proto.set_extra_pop(ProtoModel::EXTRAPOP_UNKNOWN),
+            Cleanup::Bytes(count) => proto.set_extra_pop(4 + i32::from(count)),
+            Cleanup::Everything => proto.resolve_extra_pop(glb),
+        }
+    }
+    *fd.get_func_proto_mut() = proto;
+}
+
 fn unlock_prototype(fd: &mut Funcdata, glb: &mut Architecture) {
     let mut proto = std::mem::take(fd.get_func_proto_mut());
     proto.set_input_lock(false, glb);
@@ -1235,6 +1361,46 @@ fn unlock_prototype(fd: &mut Funcdata, glb: &mut Architecture) {
 }
 
 fn analyze(fd: &mut Funcdata, glb: &mut Architecture) -> Result<()> {
+    let mut settled = HashSet::new();
+    loop {
+        analyze_once(fd, glb)?;
+        // Functions that remove their own arguments, called through a pointer: only what it
+        // points to says how many there are, which is found after the stack has been followed.
+        let mut found = Vec::new();
+        for n in 0..fd.num_calls() {
+            let call = fd.get_call_specs(n);
+            let op = fd.op(fd.call_spec(call).get_op());
+            let place = op.get_addr().clone();
+            if settled.contains(&place.get_offset()) {
+                continue;
+            }
+            let assumed = fd.call_spec(call).get_effective_extra_pop();
+            let proto = &mut fd.call_spec_mut(call).proto;
+            if proto.is_input_locked(glb)
+                && proto.get_model_extra_pop(glb) == ProtoModel::EXTRAPOP_UNKNOWN
+            {
+                let mut fixed = FuncProto::new();
+                fixed.copy(proto)?;
+                if fixed.get_extra_pop() == ProtoModel::EXTRAPOP_UNKNOWN {
+                    fixed.resolve_extra_pop(glb);
+                }
+                if fixed.get_extra_pop() != assumed {
+                    found.push((place, fixed));
+                }
+            }
+        }
+        if found.is_empty() || settled.len() > 200 {
+            return Ok(());
+        }
+        for (place, proto) in found {
+            settled.insert(place.get_offset());
+            let overrides = fd.get_override();
+            overrides.insert_proto_override(&place, Box::new(proto));
+        }
+    }
+}
+
+fn analyze_once(fd: &mut Funcdata, glb: &mut Architecture) -> Result<()> {
     if fd.is_proc_started() {
         glb.clear_analysis(fd);
     }

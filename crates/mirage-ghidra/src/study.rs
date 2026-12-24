@@ -8,6 +8,7 @@ use ghidra_decompiler::funcdata::Funcdata;
 use ghidra_decompiler::op::{OpId, PcodeOp};
 use ghidra_decompiler::opcodes::OpCode;
 use ghidra_decompiler::oplist::LinkedNode;
+use ghidra_decompiler::space::SpaceType;
 use ghidra_decompiler::types::{TypeFactory, TypeId, TypeMetatype, types_of};
 use ghidra_decompiler::varnode::VarnodeId;
 use mirage_core::{Address, CType};
@@ -24,6 +25,8 @@ enum Base {
 struct Student<'a> {
     fd: &'a Funcdata,
     glb: &'a Architecture,
+    known: &'a Known<'a>,
+    pointer: i32,
     values: HashMap<VarnodeId, u32>,
     bases: HashMap<Base, u32>,
     /// Values that are used as addresses.
@@ -68,8 +71,15 @@ pub fn raise(types: &TypeFactory, id: TypeId, depth: usize) -> CType {
     }
 }
 
-/// Position of the size among the arguments of functions that hand out memory.
-pub type Allocators = HashMap<Address, usize>;
+/// What is known about the functions of a program before any is studied.
+pub struct Known<'a> {
+    /// Position of the size among the arguments of functions that hand out memory.
+    pub allocators: &'a HashMap<Address, usize>,
+    /// The function that a pointer leads to.
+    pub function: &'a dyn Fn(u64) -> Option<Address>,
+    /// The interface that an identifier in memory stands for.
+    pub interface: &'a dyn Fn(Address) -> Option<String>,
+}
 
 struct Prototype {
     params: Vec<(TypeId, GhidraAddress, i32)>,
@@ -102,11 +112,16 @@ fn prototype(fd: &mut Funcdata, glb: &Architecture) -> Prototype {
     }
 }
 
-pub fn read(fd: &mut Funcdata, glb: &Architecture, allocators: &Allocators) -> Study {
+pub fn read(fd: &mut Funcdata, glb: &Architecture, known: &Known) -> Study {
     let proto = prototype(fd, glb);
     let mut student = Student {
         fd: &*fd,
         glb,
+        known,
+        pointer: glb
+            .manager
+            .get_default_data_space()
+            .map_or(0, |space| space.get_addr_size() as i32),
         values: HashMap::new(),
         bases: HashMap::new(),
         pointers: HashSet::new(),
@@ -127,7 +142,7 @@ pub fn read(fd: &mut Funcdata, glb: &Architecture, allocators: &Allocators) -> S
     for &op in &ops {
         student.read_op(op);
     }
-    student.read_calls(allocators);
+    student.read_calls();
     student.study
 }
 
@@ -241,6 +256,12 @@ impl Student<'_> {
             return Some(value);
         }
         let node = self.fd.vn(vn);
+        if node.is_constant()
+            && node.get_size() == self.pointer
+            && let Some(function) = (self.known.function)(node.get_offset())
+        {
+            return Some(self.based(Base::Global(function)));
+        }
         if node.is_constant() || node.is_spacebase() || node.is_annotation() {
             return None;
         }
@@ -341,6 +362,13 @@ impl Student<'_> {
             }
             return;
         };
+        if op.code() == OpCode::Copy
+            && let Some(place) = self.stack_offset(out)
+            && let Some(pointer) = self.address_of(op.get_in(0))
+            && let Some(function) = (self.known.function)(pointer)
+        {
+            self.study.stored.push((place, function));
+        }
         match op.code() {
             OpCode::Copy | OpCode::Cast | OpCode::Indirect => self.same(op.get_in(0), out),
             OpCode::Multiequal => {
@@ -404,6 +432,16 @@ impl Student<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Where in the frame a variable is.
+    fn stack_offset(&self, vn: VarnodeId) -> Option<i64> {
+        let node = self.fd.vn(vn);
+        let space = node.get_space()?;
+        (space.get_type() == SpaceType::Spacebase).then(|| {
+            let shift = 64 - self.pointer.clamp(1, 8) as u32 * 8;
+            ((node.get_offset() << shift) as i64) >> shift
+        })
     }
 
     /// How far a value is from the one it was computed from in the previous round of a loop.
@@ -482,9 +520,40 @@ impl Student<'_> {
         }
     }
 
-    fn read_calls(&mut self, allocators: &Allocators) {
+    /// The fixed place in memory that a value is the address of.
+    fn address_of(&self, vn: VarnodeId) -> Option<Address> {
+        let mut vn = self.source(vn);
+        if let Some(def) = self.fd.vn(vn).get_def() {
+            let op = self.fd.op(def);
+            match op.code() {
+                OpCode::Cast => vn = self.source(op.get_in(0)),
+                OpCode::Ptrsub if self.fd.vn(op.get_in(0)).is_constant() => vn = op.get_in(1),
+                _ => {}
+            }
+        }
+        let node = self.fd.vn(vn);
+        node.is_constant().then(|| node.get_offset())
+    }
+
+    /// `QueryInterface(&IID_IStream, &out)` and its many relatives say what they return.
+    fn read_interfaces(&mut self, call: OpId) {
+        let op = self.fd.op(call);
+        for slot in 1..op.num_input().saturating_sub(1) {
+            let identifier = self.address_of(op.get_in(slot));
+            let Some(name) = identifier.and_then(|at| (self.known.interface)(at)) else {
+                continue;
+            };
+            if let Some(out) = self.value(op.get_in(slot + 1)) {
+                let ty = CType::named(name).pointer_to().pointer_to();
+                self.study.facts.push(Fact::Typed(out, ty));
+            }
+        }
+    }
+
+    fn read_calls(&mut self) {
         for n in 0..self.fd.num_calls() {
             let spec = self.fd.call_spec(self.fd.get_call_specs(n));
+            self.read_interfaces(spec.get_op());
             let entry = spec.get_entry_address();
             if entry.is_invalid() {
                 continue;
@@ -496,14 +565,21 @@ impl Student<'_> {
             for slot in 1..op.num_input() {
                 let index = slot as usize - 1;
                 let vn = op.get_in(slot);
-                if let Some(value) = self.value(vn) {
+                let function = self
+                    .address_of(vn)
+                    .and_then(|pointer| (self.known.function)(pointer));
+                let value = match function {
+                    Some(function) => Some(self.based(Base::Global(function))),
+                    None => self.value(vn),
+                };
+                if let Some(value) = value {
                     self.study.facts.push(Fact::Pass {
                         callee,
                         index,
                         value,
                     });
                 } else if let Some(value) = result
-                    && allocators.get(&callee) == Some(&index)
+                    && self.known.allocators.get(&callee) == Some(&index)
                     && self.fd.vn(vn).is_constant()
                 {
                     let size = self.fd.vn(vn).get_offset();

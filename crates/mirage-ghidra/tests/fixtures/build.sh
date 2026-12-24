@@ -47,8 +47,10 @@ zig cc -target x86_64-linux-gnu.2.28 -O1 -s -fno-sanitize=all -o uses-stack.elf 
 zig cc -target aarch64-linux-gnu.2.28 -O2 -s -fno-sanitize=all -o words-arm64.elf words.c
 zig cc -target arm-linux-gnueabihf.2.28 -O2 -s -fno-sanitize=all -o words-arm.elf words.c
 x86_64-w64-mingw32-gcc -O2 -s -o words.exe words.c
+x86_64-w64-mingw32-gcc -O2 -s -municode -mwindows -o desk64.exe desk.c -lole32 -luuid
+i686-w64-mingw32-gcc -O2 -s -municode -mwindows -o desk32.exe desk.c -lole32 -luuid
 zig c++ -target x86_64-linux-gnu.2.28 -O1 -g0 -fno-sanitize=all -c -o figures.o figures.cpp
-cp words* figures.o "$here"
+cp words* desk*.exe figures.o "$here"
 cp shop-*.elf uses-stack.elf libstack-*.a "$here"
 cp shop.elf shop-stripped-arm64.elf shop-stripped.exe scene.exe scene.pdb "$here"
 rm -r "$work"

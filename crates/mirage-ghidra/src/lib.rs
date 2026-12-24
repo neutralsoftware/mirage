@@ -13,6 +13,7 @@ mod engine;
 mod firmware;
 mod format;
 mod golang;
+mod idioms;
 mod image;
 mod learn;
 mod lift;

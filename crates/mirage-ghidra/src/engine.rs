@@ -3,25 +3,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use mirage_core::catalog::Catalog;
 use mirage_core::cparse::{parse_header, parse_signature, parse_type};
 use mirage_core::cxx::Runtime;
 use mirage_core::libs::{find_prototype, standard_library};
 use mirage_core::{
-    Address, AnalysisEngine, ArchKind, BinaryInfo, CType, CallEdge, CallGraph, CoreError,
-    CoreResult, DataModel, DataSymbol, Decompilation, ExportInfo, FuncSig, FunctionInfo,
+    Address, AnalysisEngine, ArchKind, BinaryFormat, BinaryInfo, CType, CallEdge, CallGraph,
+    CoreError, CoreResult, DataModel, DataSymbol, Decompilation, ExportInfo, FuncSig, FunctionInfo,
     FunctionOrigin, ImportInfo, Instruction, LoadOptions, Param, ProcessorInfo, Progress,
-    ProjectAnnotations, SourceLocation, StringInfo, TextEncoding, TypeLibrary, Xref, XrefKind,
-    XrefTable,
+    ProjectAnnotations, SourceLocation, StringInfo, TextEncoding, TypeDef, TypeLibrary, Xref,
+    XrefKind, XrefTable,
 };
 
-use crate::backend::{Backend, FunctionFacts, LocalEdits, StackLocal, Surroundings};
+use crate::backend::{Backend, Cleanup, FunctionFacts, LocalEdits, StackLocal, Surroundings};
 use crate::cplus::VTable;
 use crate::debug::{self, DebugInfo};
 use crate::image::Image;
-use crate::learn::{self, Given, Learning, World};
+use crate::learn::{self, Callback, Given, Learning, World};
 use crate::lift::Lifter;
 use crate::shapes::Study;
 use crate::signature::{self, Signatures};
+use crate::study::Known;
 use crate::{cplus, disasm, golang, prologue, scan, strings};
 
 /// Everything derived from the file. Immutable once loaded.
@@ -36,10 +38,13 @@ struct Loaded {
     data: BTreeMap<Address, DataSymbol>,
     data_types: HashMap<Address, CType>,
     widths: BTreeMap<Address, u8>,
+    returns: BTreeMap<Address, u16>,
     strings: Arc<Vec<StringInfo>>,
     xrefs: Arc<XrefTable>,
     call_graph: CallGraph,
     library: TypeLibrary,
+    /// Everything there is on the platform.
+    catalog: Option<Catalog>,
     runtime: Runtime,
     debug: DebugInfo,
     /// Functions whose prototypes come from C++ symbols, with the class or namespace they are in.
@@ -60,6 +65,10 @@ struct Session {
     patches: Vec<(Address, Vec<u8>)>,
     user_types: TypeLibrary,
     learning: Learning,
+    /// Types of the platform that the code uses.
+    platform: BTreeSet<String>,
+    /// All types that are known without looking at the code, while nothing changes them.
+    known: Option<Arc<TypeLibrary>>,
     /// Printed name to address. Rebuilt when names change.
     by_name: HashMap<String, Address>,
 }
@@ -141,6 +150,14 @@ impl Loaded {
     ) -> CoreResult<Self> {
         use crate::image::Seed;
         let mut library = standard_library(image.is_windows, image.data_model());
+        let has_catalog = image.is_windows && image.pointer_size() >= 4;
+        let catalog = has_catalog.then(|| Catalog::windows(image.info.arch, image.data_model()));
+        if let Some(catalog) = catalog {
+            let own: Vec<String> = library.types.keys().cloned().collect();
+            for name in own {
+                catalog.define(&name, &mut library);
+            }
+        }
         for (&address, function) in &debug.functions {
             let seed = image.seeds.entry(address).or_insert(Seed {
                 name: None,
@@ -198,6 +215,14 @@ impl Loaded {
         let mut imports = std::mem::take(&mut image.imports);
         let mut slots = HashMap::new();
         for (n, import) in imports.iter_mut().enumerate() {
+            // What a format string asks for is only known for the ones in the headers.
+            let known = find_prototype(&library, &import.name);
+            if let Some(catalog) = catalog
+                && !known.is_some_and(|sig| sig.variadic)
+                && let Some((name, sig)) = catalog.function(&import.name, &mut library)
+            {
+                library.functions.insert(name, sig);
+            }
             let sig = find_prototype(&library, &import.name);
             import.signature = sig.map(|sig| sig.declare(&import.name));
             if let Some(slot) = import.slot {
@@ -321,6 +346,17 @@ impl Loaded {
                 data_types.insert(address, ty.clone());
             }
         }
+        for (address, name) in identifiers(image, catalog, &scanned.xrefs) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = data.entry(address) {
+                entry.insert(DataSymbol {
+                    address,
+                    name: name.to_string(),
+                    size: 16,
+                    ty: Some("GUID".into()),
+                });
+                data_types.insert(address, CType::named("GUID"));
+            }
+        }
         fill_data_sizes(image, &mut data);
         let vtables = cplus::vtables(image, &data);
 
@@ -352,10 +388,12 @@ impl Loaded {
             data,
             data_types,
             widths: scanned.widths,
+            returns: scanned.returns,
             strings: Arc::new(strings),
             xrefs: Arc::new(xrefs),
             call_graph,
             library,
+            catalog,
             runtime,
             debug,
             mangled,
@@ -373,7 +411,7 @@ impl Loaded {
         let mut types = self.library.clone();
         types.extend(self.debug.types.clone());
         types.extend(user_types.clone());
-        backend.set_types(types, self.runtime);
+        backend.set_types(types, self.runtime, self.catalog);
         let lifter = match scan::has_decoder(self.info.arch) {
             true => None,
             false => backend.lifter(&self.image).map(|(lifter, _)| lifter),
@@ -388,6 +426,8 @@ impl Loaded {
             headers,
             patches: Vec::new(),
             user_types,
+            platform: BTreeSet::new(),
+            known: None,
             by_name: HashMap::new(),
         };
         session.index_names(self);
@@ -469,19 +509,38 @@ impl Session {
     fn signature<'a>(&'a self, loaded: &'a Loaded, address: Address) -> Option<&'a FuncSig> {
         let given = self.signatures.get(&address);
         let learned = || self.learning.signature(address);
+        let called = || {
+            self.learning
+                .callback(address)
+                .map(|callback| &callback.sig)
+        };
         given
-            .or_else(|| learned().filter(|_| loaded.mangled.contains_key(&address)))
+            .or_else(|| {
+                learned().filter(|_| loaded.mangled.contains_key(&address) || called().is_some())
+            })
             .or_else(|| loaded.signatures.get(&address))
+            .or_else(called)
             .or_else(learned)
     }
 
     fn study(&mut self, loaded: &Loaded, address: Address, given: &Given) -> CoreResult<Study> {
         self.prepare(loaded, address)?;
         let leaves = self.tail_calls(loaded, address);
-        let allocators = &loaded.allocators;
+        let is_thumb = matches!(loaded.info.arch, ArchKind::Arm);
+        let known = Known {
+            allocators: &loaded.allocators,
+            function: &|pointer| {
+                let address = pointer & !u64::from(is_thumb);
+                loaded.functions.contains_key(&address).then_some(address)
+            },
+            interface: &|address| {
+                let name = &loaded.data.get(&address)?.name;
+                name.strip_prefix("IID_").map(ToString::to_string)
+            },
+        };
         let study = self
             .backend
-            .study(address, &leaves, given.is_mangled, allocators)?;
+            .study(address, &leaves, given.is_mangled, &known)?;
         if !given.is_mangled {
             return Ok(study);
         }
@@ -494,7 +553,7 @@ impl Session {
         // Now that the prototype is complete, its types explain more.
         let facts = self.facts(loaded, address, false);
         self.backend.declare_function(address, &facts)?;
-        self.backend.study(address, &leaves, false, allocators)
+        self.backend.study(address, &leaves, false, &known)
     }
 
     fn with_world(&self, loaded: &Loaded, library: &Arc<TypeLibrary>, run: impl FnOnce(&World)) {
@@ -504,7 +563,9 @@ impl Session {
             library: library.clone(),
             vtables: &loaded.vtables,
             has_result_register: loaded.info.arch == ArchKind::Aarch64,
+            has_stdcall: loaded.info.format == BinaryFormat::Pe32,
             given: &|address| given(loaded, &self.signatures, address),
+            outside: &|address| outside(loaded, address),
             name: &|address| self.name_of(loaded, address).map(ToString::to_string),
         });
     }
@@ -512,7 +573,12 @@ impl Session {
     /// Takes one step towards knowing the types of all functions.
     fn learn(&mut self, loaded: &Loaded, name: &str) -> CoreResult<()> {
         if let Some(address) = self.learning.next() {
-            let given = given(loaded, &self.signatures, address);
+            self.known = None;
+            let mut given = given(loaded, &self.signatures, address);
+            if given.sig.is_none() {
+                let callback = self.learning.callback(address);
+                given.sig = callback.map(|callback| callback.sig.clone());
+            }
             // Single functions that cannot be read do not matter to the others.
             if let Ok(study) = self.study(loaded, address, &given) {
                 self.learning.keep(address, study, &given);
@@ -520,7 +586,7 @@ impl Session {
             return Ok(());
         }
         let mut learning = std::mem::take(&mut self.learning);
-        let library = Arc::new(loaded.known_types(&self.user_types));
+        let library = self.known_types(loaded);
         let before = std::mem::take(&mut learning.found.types);
         self.with_world(loaded, &library, |world| {
             if learning.combine(64, world) {
@@ -536,9 +602,29 @@ impl Session {
         // The decompiler cannot redefine a type.
         if learn::changed(&before, &self.learning.found.types) {
             self.backend = Backend::new(name, &loaded.image, &self.patches)?;
-            self.backend.set_types((*library).clone(), loaded.runtime);
+            self.backend
+                .set_types((*library).clone(), loaded.runtime, loaded.catalog);
         }
         self.backend.add_types(&self.learning.found.types)
+    }
+
+    /// Types from the file, the user and the platform. Of the latter, those the code uses.
+    fn known_types(&mut self, loaded: &Loaded) -> Arc<TypeLibrary> {
+        if let Some(known) = &self.known {
+            return known.clone();
+        }
+        let mut types = loaded.known_types(&self.user_types);
+        self.platform.extend(self.backend.described().cloned());
+        if let Some(catalog) = loaded.catalog {
+            for name in &self.platform {
+                if types.types.get(name).is_none_or(TypeDef::is_open) {
+                    catalog.define(name, &mut types);
+                }
+            }
+        }
+        let types = Arc::new(types);
+        self.known = Some(types.clone());
+        types
     }
 
     fn facts(&self, loaded: &Loaded, address: Address, with_locals: bool) -> FunctionFacts {
@@ -574,7 +660,10 @@ impl Session {
         FunctionFacts {
             name,
             sig: sig.cloned(),
-            stdcall: is_stdcall(loaded, library),
+            cleanup: match self.learning.callback(address) {
+                Some(callback) if callback.stdcall => Cleanup::Everything,
+                _ => cleanup(loaded, address, library),
+            },
             locals,
         }
     }
@@ -681,7 +770,7 @@ impl Session {
                     .or(sig)
                     .or_else(|| loaded.signatures.get(&to))
                     .cloned(),
-                stdcall: is_stdcall(loaded, import.library.as_deref()),
+                cleanup: cleanup(loaded, to, import.library.as_deref()),
                 locals: Vec::new(),
             };
             self.backend.declare_function(stand_in, &facts)?;
@@ -770,6 +859,25 @@ fn given(loaded: &Loaded, user: &BTreeMap<Address, FuncSig>, address: Address) -
     }
 }
 
+/// Prototypes that the program itself has no say in.
+fn outside(loaded: &Loaded, address: Address) -> Option<Callback> {
+    let (sig, library) = match address.checked_sub(STAND_INS) {
+        Some(offset) if offset / 16 < loaded.imports.len() as u64 => {
+            let import = &loaded.imports[offset as usize / 16];
+            let sig = find_prototype(&loaded.library, &import.name)?;
+            (sig, import.library.as_deref())
+        }
+        _ => {
+            let library = loaded.functions.get(&address)?.library.as_deref();
+            (loaded.signatures.get(&address)?, library)
+        }
+    };
+    Some(Callback {
+        sig: sig.clone(),
+        stdcall: is_stdcall(loaded, library),
+    })
+}
+
 struct Around<'a> {
     loaded: &'a Loaded,
     by_name: &'a HashMap<String, Address>,
@@ -823,6 +931,7 @@ fn is_constant(loaded: &Loaded, address: Address) -> bool {
         None => string_at(loaded, address).is_none(),
     };
     is_literal
+        && !loaded.slots.contains_key(&address)
         && !is_writable(loaded, address)
         && loaded.widths.get(&address).is_some_and(|&width| width <= 8)
         && loaded
@@ -865,9 +974,23 @@ fn string_at(loaded: &Loaded, address: Address) -> Option<&StringInfo> {
     Some(&loaded.strings[at])
 }
 
+/// How the caller finds its stack again after a call.
+fn cleanup(loaded: &Loaded, address: Address, library: Option<&str>) -> Cleanup {
+    if loaded.info.format != BinaryFormat::Pe32 || loaded.info.arch != ArchKind::X86 {
+        return Cleanup::Unknown;
+    }
+    if is_stdcall(loaded, library) {
+        return Cleanup::Everything;
+    }
+    let own = address..loaded.end_of(address);
+    let size = loaded.returns.range(own).next_back().map(|(_, &size)| size);
+    let is_import = library.is_some().then_some(0);
+    is_import.or(size).map_or(Cleanup::Unknown, Cleanup::Bytes)
+}
+
 /// 32-bit Windows system libraries clean up their own arguments. The C runtime does not.
 fn is_stdcall(loaded: &Loaded, library: Option<&str>) -> bool {
-    loaded.info.format == mirage_core::BinaryFormat::Pe32
+    loaded.info.format == BinaryFormat::Pe32
         && library.is_some_and(|name| {
             let name = name.to_ascii_lowercase();
             !["msvcr", "ucrt", "vcruntime", "api-ms-win-crt", "msvcp"]
@@ -921,6 +1044,29 @@ fn import_type(name: &str) -> Option<CType> {
 }
 
 /// Finds `main` where the startup code passes or calls it.
+/// Identifiers of interfaces and classes, which programs only have the numbers of.
+fn identifiers(
+    image: &Image,
+    catalog: Option<Catalog>,
+    xrefs: &[Xref],
+) -> BTreeMap<Address, &'static str> {
+    let Some(catalog) = catalog else {
+        return BTreeMap::new();
+    };
+    // The null identifier has a name as well, but zeros are everywhere.
+    let name = |bytes: &[u8]| {
+        catalog
+            .guid(bytes)
+            .filter(|_| bytes.iter().any(|&b| b != 0))
+    };
+    let targets: BTreeSet<Address> = xrefs.iter().map(|xref| xref.to).collect();
+    targets
+        .into_iter()
+        .filter(|&to| !image.is_code(to))
+        .filter_map(|to| Some((to, name(image.slice(to).get(..16)?)?)))
+        .collect()
+}
+
 fn name_main(
     image: &Image,
     functions: &mut BTreeMap<Address, FunctionInfo>,
@@ -1335,6 +1481,12 @@ impl AnalysisEngine for GhidraEngine {
         let mut session = self.session()?;
         let mut problems = Vec::new();
         let model = loaded.image.data_model();
+        let known_for = |text: &str, mut known: TypeLibrary| {
+            if let Some(catalog) = loaded.catalog {
+                catalog.complete(text, &mut known);
+            }
+            known
+        };
 
         for (start, bytes) in &annotations.patches {
             let mut addresses = *start..*start + bytes.len() as u64;
@@ -1345,7 +1497,7 @@ impl AnalysisEngine for GhidraEngine {
         if session.headers != annotations.headers || session.patches != annotations.patches {
             let mut user = TypeLibrary::default();
             for (title, text) in &annotations.headers {
-                match parse_header(text, model, &loaded.known_types(&user)) {
+                match parse_header(text, model, &known_for(text, loaded.known_types(&user))) {
                     Ok(parsed) => user.extend(parsed),
                     Err(err) => problems.push(format!("{title}: {err}")),
                 }
@@ -1355,8 +1507,10 @@ impl AnalysisEngine for GhidraEngine {
             let backend = Backend::new(&file_name(&self.path), &loaded.image, &patches)?;
             let learned = std::mem::take(&mut session.learning);
             let is_same_code = session.patches == patches;
+            let platform = std::mem::take(&mut session.platform);
             *session = loaded.session(annotations.headers.clone(), user, backend);
             session.patches = patches;
+            session.platform = platform;
             if is_same_code {
                 session.backend.add_types(&learned.found.types)?;
                 session.learning = learned;
@@ -1369,6 +1523,7 @@ impl AnalysisEngine for GhidraEngine {
         session.names = annotations.renames.clone();
         let signatures = std::mem::take(&mut session.signatures);
         for (&address, text) in &annotations.signatures {
+            known = known_for(text, known);
             match parse_signature(text, model, &known) {
                 Ok((_, sig)) => {
                     session.signatures.insert(address, sig);
@@ -1396,6 +1551,7 @@ impl AnalysisEngine for GhidraEngine {
         }
         for (&address, types) in &annotations.types {
             for ty in types {
+                known = known_for(&ty.type_str, known);
                 match parse_type(&ty.type_str, model, &known) {
                     Ok(parsed) => {
                         locals

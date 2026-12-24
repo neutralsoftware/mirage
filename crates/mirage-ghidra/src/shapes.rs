@@ -67,6 +67,8 @@ pub struct Study {
     pub facts: Vec<Fact>,
     /// Addresses in the stack frame that the function uses, relative to where it starts.
     pub stack: Vec<(i64, u32)>,
+    /// Functions that it keeps the address of in its stack frame.
+    pub stored: Vec<(i64, Address)>,
     /// Whether it can be called like any other function: with the usual convention and a fixed
     /// number of arguments.
     pub is_regular: bool,
@@ -82,6 +84,7 @@ impl Default for Study {
             ret: None,
             facts: Vec::new(),
             stack: Vec::new(),
+            stored: Vec::new(),
             is_regular: true,
             returns: true,
         }
@@ -753,7 +756,10 @@ impl Shapes {
             names.insert(object, name);
         }
 
-        let mut out = Recovered::default();
+        let mut out = Recovered {
+            callbacks: self.callbacks(),
+            ..Recovered::default()
+        };
         let functions: Vec<(Address, Shape)> =
             std::mem::take(&mut self.functions).into_iter().collect();
         for (address, shape) in functions {
@@ -779,7 +785,7 @@ impl Shapes {
                 .stack
                 .iter()
                 .filter_map(|&(at, class)| match types.of(class, None, 0) {
-                    CType::Pointer(ty) if matches!(*ty, CType::Named(_)) => Some((at, *ty)),
+                    CType::Pointer(ty) if weight(&ty) >= 7 => Some((at, *ty)),
                     _ => None,
                 })
                 .collect();
@@ -800,6 +806,9 @@ impl Shapes {
         let globals: Vec<(Address, Class)> =
             std::mem::take(&mut self.globals).into_iter().collect();
         for (address, class) in globals {
+            if out.functions.contains_key(&address) {
+                continue;
+            }
             let mut types = Types {
                 shapes: &mut self,
                 names: &names,
@@ -822,6 +831,39 @@ impl Shapes {
                 let size = self.pointer;
                 let fields = vec![vtable_field(&name)];
                 out.types.insert(&name, TypeKind::Struct { size, fields });
+            }
+        }
+        out
+    }
+
+    /// Functions that the program puts into structures it did not make up itself.
+    fn callbacks(&mut self) -> Vec<(Address, CType)> {
+        let mut functions: HashMap<Class, Vec<Address>> = HashMap::new();
+        for (address, class) in self.globals.clone() {
+            if self.functions.contains_key(&address) {
+                functions.entry(self.root(class)).or_default().push(address);
+            }
+        }
+        let mut out = Vec::new();
+        if functions.is_empty() {
+            return out;
+        }
+        let library = self.library.clone();
+        for object in 0..self.objects.len() {
+            let data = &self.objects[object];
+            let Some(name) = data.name.as_ref().filter(|_| data.parent == object) else {
+                continue;
+            };
+            let Some(TypeKind::Struct { fields, .. }) = library.types.get(name).map(|d| &d.kind)
+            else {
+                continue;
+            };
+            for (at, (_, class)) in data.fields.clone() {
+                let field = fields.iter().find(|field| field.offset as i64 == at);
+                let stored = functions.get(&self.root(class));
+                if let (Some(field), Some(stored)) = (field, stored) {
+                    out.extend(stored.iter().map(|&address| (address, field.ty.clone())));
+                }
             }
         }
         out
@@ -1094,6 +1136,8 @@ pub struct Recovered {
     pub globals: BTreeMap<Address, CType>,
     /// Objects in the frames of functions.
     pub stack: HashMap<Address, Vec<(i64, CType)>>,
+    /// Functions that were stored in known structures, with the type of the field.
+    pub callbacks: Vec<(Address, CType)>,
 }
 
 fn vtable_field(class: &str) -> Field {

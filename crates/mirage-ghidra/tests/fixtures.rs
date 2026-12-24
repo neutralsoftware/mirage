@@ -547,3 +547,89 @@ fn virtual_functions_are_called_by_name() {
     let canvas = engine.types().unwrap().types["Canvas"].definition();
     assert_contains(&canvas, &["int field_40;", "double field_48;"]);
 }
+
+/// Prototypes, constants, structures, callbacks and COM, on both architectures.
+#[test]
+fn windows_programs_read_like_their_source() {
+    for name in ["desk64.exe", "desk32.exe"] {
+        let engine = settled(name);
+        let save = caller_of(&engine, "WriteFile(");
+        assert_contains(
+            &save,
+            &[
+                "WIN32_ERROR sub_",
+                "LPWSTR lpFileName",
+                "GENERIC_READ|GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS",
+                "hFile == INVALID_HANDLE_VALUE",
+                "return ERROR_WRITE_FAULT;",
+            ],
+        );
+        let window = caller_of(&engine, "BeginPaint(");
+        assert_contains(
+            &window,
+            &[
+                "LRESULT sub_",
+                "(HWND hWnd, WINDOW_MESSAGE ",
+                "WPARAM wParam, LPARAM lParam)",
+                "== WM_PAINT",
+                "== WM_CREATE",
+                "PAINTSTRUCT ps;",
+                "GetClientRect(hWnd, &rect);",
+            ],
+        );
+        let worker = caller_of(&engine, "FindFirstFileW(");
+        assert_contains(
+            &worker,
+            &[
+                "uint32_t sub_",
+                " *lpThreadParameter)",
+                "WIN32_FIND_DATAW findData",
+            ],
+        );
+        let link = caller_of(&engine, "CoCreateInstance(");
+        assert_contains(
+            &link,
+            &[
+                "&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, &shellLink)",
+                "if (SUCCEEDED(",
+                "(*shellLink->lpVtbl->SetPath)(shellLink, param_1);",
+                "(*shellLink->lpVtbl->QueryInterface)(shellLink, &IID_IPersistFile, &persistFile)",
+                "(*persistFile->lpVtbl->Save)(persistFile, param_2, 1);",
+                "(*shellLink->lpVtbl->Release)(shellLink);",
+            ],
+        );
+        let main = caller_of(&engine, "RegisterClassExW(");
+        assert_contains(
+            &main,
+            &[
+                "wndClass.style = CS_HREDRAW|CS_VREDRAW;",
+                "wndClass.lpfnWndProc = sub_",
+                "GetMessageW(&msg, NULL, 0, 0)",
+            ],
+        );
+    }
+}
+
+#[test]
+fn types_of_the_platform_can_be_used_in_edits() {
+    let engine = settled("desk64.exe");
+    let functions = engine.functions().unwrap();
+    let is_worker = |f: &&FunctionInfo| {
+        let code = engine.decompile(f.address).unwrap_or_default();
+        code.contains("FindFirstFileW(") && !f.name.contains("FindFirst")
+    };
+    let worker = functions.iter().find(is_worker).unwrap();
+    let mut annotations = ProjectAnnotations::default();
+    let sig = "DWORD worker(SERVICE_STATUS_PROCESS *status);".to_string();
+    annotations.signatures.insert(worker.address, sig);
+    let problems = engine.apply_annotations(&annotations).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    let code = engine.decompile(worker.address).unwrap();
+    assert_contains(
+        &code,
+        &[
+            "(SERVICE_STATUS_PROCESS *status)",
+            "status->dwControlsAccepted",
+        ],
+    );
+}

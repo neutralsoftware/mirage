@@ -22,6 +22,8 @@ pub struct Scan {
     pub stubs: BTreeMap<Address, Address>,
     /// Widest direct access to an address, in bytes.
     pub widths: BTreeMap<Address, u8>,
+    /// Returns of 32-bit x86, with the size of the arguments they take off the stack.
+    pub returns: BTreeMap<Address, u16>,
     /// Runs of alignment padding, by start.
     pub padding: Vec<(Address, Address)>,
     /// The function that the startup code hands to the C library.
@@ -276,6 +278,15 @@ impl Pass<'_> {
             }
             let next = decoder.ip();
             let mnemonic = instruction.mnemonic();
+            if bitness == 32 && mnemonic == Mnemonic::Ret {
+                let has_size = instruction.op_count() > 0;
+                let size = if has_size {
+                    instruction.immediate16()
+                } else {
+                    0
+                };
+                self.out.returns.insert(at, size);
+            }
             let is_padding = mnemonic == Mnemonic::Int3
                 || (stopped && (mnemonic == Mnemonic::Nop || is_wide_nop(&instruction)))
                 || (stopped && bytes[(at - start) as usize..(next - start) as usize] == [0, 0]);
