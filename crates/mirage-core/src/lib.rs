@@ -13,6 +13,7 @@ pub mod heuristics;
 pub mod libs;
 mod pattern;
 mod program;
+pub mod search;
 pub mod textgraph;
 pub mod types;
 
