@@ -1,12 +1,13 @@
 //! Prints what the engine finds: `dump <binary> [function...]`.
 //!
-//! `RAW=1` skips the study of the whole program, `TYPES=1` prints the types.
+//! `RAW=1` skips the study of the whole program, `TYPES=1` prints the types and `FAILURES=1` the
+//! functions that cannot be decompiled.
 //! `STRINGS=1` prints the strings instead, `LISTING=1` adds the instructions with their references and `GRAPH=1` draws the flow graph.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use mirage_core::AnalysisEngine;
+use mirage_core::{AnalysisEngine, FunctionOrigin};
 use mirage_ghidra::GhidraEngine;
 
 fn main() {
@@ -63,6 +64,21 @@ fn main() {
         for def in engine.types().unwrap().types.values() {
             println!("{}\n", def.definition());
         }
+    }
+    if std::env::var_os("FAILURES").is_some() {
+        let own = functions
+            .iter()
+            .filter(|f| f.origin != FunctionOrigin::ImportStub);
+        let (mut count, mut failed) = (0, 0);
+        for f in own {
+            count += 1;
+            if let Err(problem) = engine.decompile(f.address) {
+                failed += 1;
+                println!("{problem} {}", f.name);
+            }
+        }
+        println!("{failed} of {count} functions cannot be read");
+        return;
     }
     if wanted.is_empty() {
         for f in functions.iter().take(60) {

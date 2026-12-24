@@ -1408,7 +1408,7 @@ fn win_main(
         return None;
     }
     let base = image.info.image_base;
-    let word = image.pointer_size() as usize;
+    let word = image.pointer_size();
     let holds_base = |at: Address| {
         let bytes = image.slice(at).get(..word);
         bytes.is_some_and(|bytes| bytes == &base.to_le_bytes()[..word])

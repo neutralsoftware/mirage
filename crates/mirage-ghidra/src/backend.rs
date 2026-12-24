@@ -86,6 +86,12 @@ impl FunctionFacts {
             }
         }
         let mut plain = self.clone();
+        if let Some(sig) = plain.sig.as_mut().filter(|sig| has_structure(&sig.ret)) {
+            sig.ret = match &sig.ret {
+                CType::Pointer(_) => CType::Pointer(Box::new(CType::Void)),
+                _ => CType::Unstated,
+            };
+        }
         let sig = plain.sig.as_mut();
         let params = sig.into_iter().flat_map(|sig| &mut sig.params);
         for ty in params.map(|param| &mut param.ty) {
@@ -2009,13 +2015,30 @@ fn storage_of(original: &str) -> String {
     "register".into()
 }
 
+thread_local! {
+    /// Whether a panic on this thread becomes an error, which is not worth printing.
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+static QUIET: std::sync::Once = std::sync::Once::new();
+
 /// The decompiler reports some malformed input by panicking.
 fn guard<R>(address: Address, run: impl FnOnce() -> Result<R>) -> CoreResult<R> {
     let failed = |message: String| CoreError::AnalysisFailed {
         addr: address,
         message,
     };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+    let was_guarded = GUARDED.replace(true);
+    QUIET.call_once(|| {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !GUARDED.get() {
+                report(info);
+            }
+        }));
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    GUARDED.set(was_guarded);
+    match result {
         Ok(result) => result.map_err(|err| failed(err.explain().to_string())),
         Err(payload) => Err(failed(
             payload
