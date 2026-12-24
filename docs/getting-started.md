@@ -25,6 +25,8 @@ Your names, types and comments are saved as you make them, in a `.mirage.sqlite`
 | Enter | Follow what is under the cursor |
 | Esc | Go back |
 
+On a Mac, every command is also in the menu bar at the top of the screen, with its key. The name of the open view, next to the file name, lists all views. On Windows and Linux, the views and the main commands are at the top of the window.
+
 The list on the left holds every function. The letter in front tells where its name comes from: D is debug information, S the symbol table, I an import, E an export and L a library that Mirage recognized. A dot (●) marks names you gave. Functions without a name are called `sub_` and their address, with a hint such as a string they use.
 
 Assembly and C are side by side. Select a line in one and the other shows what belongs to it. Click a name to highlight every use of it, and double-click to go there.
