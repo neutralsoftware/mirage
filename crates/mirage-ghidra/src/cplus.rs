@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mirage_core::cxx::{self, Declaration, Runtime};
 use mirage_core::{
-    Address, ArchKind, BinaryFormat, CType, FuncSig, FunctionInfo, ImportInfo, TypeKind,
-    TypeLibrary,
+    Address, ArchKind, BinaryFormat, CType, DataSymbol, Field, FuncSig, FunctionInfo, ImportInfo,
+    Param, TypeKind, TypeLibrary,
 };
 
 use crate::demangle;
@@ -80,14 +80,14 @@ fn classes<'a>(declared: impl Iterator<Item = &'a Declaration> + Clone) -> BTree
     out
 }
 
-/// Gives functions the prototypes that their symbols spell out.
+/// Gives functions the prototypes that their symbols spell out. Returns those and their scopes.
 pub fn declare(
     functions: &BTreeMap<Address, FunctionInfo>,
     imports: &[ImportInfo],
     image: &Image,
     signatures: &mut BTreeMap<Address, FuncSig>,
     library: &mut TypeLibrary,
-) {
+) -> HashMap<Address, Option<String>> {
     let model = image.data_model();
     let own = functions
         .iter()
@@ -101,6 +101,7 @@ pub fn declare(
         .filter_map(|(address, symbol)| Some((address, demangle::declaration(symbol, model)?)))
         .collect();
     let classes = classes(declared.values());
+    let mut scopes = HashMap::new();
     for (address, mut declaration) in declared {
         let is_class = declaration
             .scope
@@ -117,12 +118,14 @@ pub fn declare(
         declaration.ret = declaration.ret.take().and_then(cxx::passed);
         let has_this = declaration.is_method.unwrap_or(is_class);
         let sig = declaration.signature(has_this);
+        scopes.insert(address, declaration.scope.take());
         let types = sig.params.iter().map(|p| &p.ty).chain([&sig.ret]);
         for ty in types {
             add_classes(ty, library);
         }
         signatures.insert(address, sig);
     }
+    scopes
 }
 
 fn add_classes(ty: &CType, library: &mut TypeLibrary) {
@@ -139,4 +142,156 @@ fn add_classes(ty: &CType, library: &mut TypeLibrary) {
         }
         _ => {}
     }
+}
+
+/// The virtual functions of a class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VTable {
+    pub class: String,
+    /// Where they are implemented. Pure virtual functions are nowhere.
+    pub slots: Vec<Option<Address>>,
+}
+
+impl VTable {
+    pub fn type_name(class: &str) -> String {
+        format!("{class}::vtable")
+    }
+}
+
+/// Reads the tables of virtual functions that have symbols.
+pub fn vtables(image: &Image, data: &BTreeMap<Address, DataSymbol>) -> Vec<VTable> {
+    let word = image.pointer_size() as u64;
+    let mut tables: Vec<VTable> = Vec::new();
+    let mut infos: HashMap<Address, &str> = HashMap::new();
+    for (&address, symbol) in data {
+        if let Some(class) = symbol.name.strip_prefix("typeinfo for ") {
+            infos.insert(address, class);
+        }
+        let itanium = symbol.name.strip_prefix("{vtable(");
+        let itanium = itanium.and_then(|name| name.strip_suffix(")}"));
+        let msvc = symbol.name.strip_suffix("::`vftable'");
+        let Some((class, header)) = itanium.map(|c| (c, 2)).or(msvc.map(|c| (c, 0))) else {
+            continue;
+        };
+        let first = address + header * word;
+        let last = address + symbol.size;
+        let mut slots = Vec::new();
+        for at in (first..last).step_by(word as usize).take(512) {
+            match image.pointer_at(at) {
+                Some(to) if image.is_code(to) => slots.push(Some(to)),
+                // The next table of a class with several bases starts with offsets.
+                Some(to) if to != 0 && msvc.is_some() => break,
+                _ => slots.push(None),
+            }
+        }
+        while slots.last() == Some(&None) {
+            slots.pop();
+        }
+        if !slots.is_empty() {
+            tables.push(VTable {
+                class: class.to_string(),
+                slots,
+            });
+        }
+    }
+    // Abstract classes have no table of their own. Their functions come first in derived ones.
+    let bases: Vec<(&str, &str)> = infos
+        .iter()
+        .filter_map(|(&at, &class)| {
+            let base = image.pointer_at(at + 2 * word)?;
+            Some((class, *infos.get(&base)?))
+        })
+        .collect();
+    for _ in 0..4 {
+        let mut found: BTreeMap<&str, Vec<Option<Address>>> = BTreeMap::new();
+        for &(class, base) in &bases {
+            if tables.iter().any(|table| table.class == base) {
+                continue;
+            }
+            let Some(derived) = tables.iter().find(|table| table.class == class) else {
+                continue;
+            };
+            let slots = found.entry(base).or_insert_with(|| derived.slots.clone());
+            slots.truncate(derived.slots.len());
+        }
+        if found.is_empty() {
+            break;
+        }
+        for (class, slots) in found {
+            tables.push(VTable {
+                class: class.to_string(),
+                slots,
+            });
+        }
+    }
+    tables
+}
+
+/// Declares the tables as structures of function pointers.
+pub fn vtable_types(
+    tables: &[VTable],
+    pointer: u8,
+    function: impl Fn(Address) -> Option<(String, FuncSig)>,
+) -> TypeLibrary {
+    let mut out = TypeLibrary::default();
+    for table in tables {
+        let mut names = BTreeSet::new();
+        let mut fields = Vec::new();
+        for (n, slot) in table.slots.iter().enumerate() {
+            let known = slot.and_then(&function);
+            let mut name = known.as_ref().map_or_else(
+                || format!("method_{n}"),
+                |(name, _)| {
+                    let base = name.rsplit("::").next().unwrap_or(name);
+                    match base.strip_prefix('~') {
+                        Some(_) => "destroy".to_string(),
+                        None => base.replace(|c: char| !c.is_alphanumeric() && c != '_', "_"),
+                    }
+                },
+            );
+            if !names.insert(name.clone()) {
+                name = match name.as_str() {
+                    "destroy" => "delete_this".into(),
+                    _ => format!("{name}_{n}"),
+                };
+                names.insert(name.clone());
+            }
+            let mut sig = known.map_or_else(
+                || FuncSig {
+                    ret: CType::Unstated,
+                    params: Vec::new(),
+                    variadic: false,
+                    noreturn: false,
+                },
+                |(_, sig)| sig,
+            );
+            let this = Param {
+                name: "this".into(),
+                ty: CType::named(table.class.clone()).pointer_to(),
+            };
+            match sig.params.first_mut() {
+                Some(first) => *first = this,
+                None => sig.params.push(this),
+            }
+            if sig.ret == CType::Unstated {
+                sig.ret = CType::Unknown {
+                    size: u64::from(pointer),
+                };
+            }
+            fields.push(Field {
+                name,
+                offset: n as u64 * u64::from(pointer),
+                ty: CType::Function(Box::new(sig)).pointer_to(),
+                bits: None,
+            });
+        }
+        out.insert(
+            &VTable::type_name(&table.class),
+            TypeKind::Struct {
+                size: table.slots.len() as u64 * u64::from(pointer),
+                fields,
+            },
+        );
+    }
+    out
 }

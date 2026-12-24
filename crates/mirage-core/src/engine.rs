@@ -1,13 +1,14 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::ctypes::{DataModel, TypeLibrary};
 use crate::db::ProjectAnnotations;
 use crate::error::{CoreError, CoreResult};
 use crate::pattern::Pattern;
 use crate::program::{
-    DataSymbol, Decompilation, ExportInfo, ImportInfo, LoadOptions, ProcessorInfo, SourceLocation,
-    StringInfo, XrefTable,
+    DataSymbol, Decompilation, ExportInfo, ImportInfo, LoadOptions, ProcessorInfo, Progress,
+    SourceLocation, StringInfo, XrefTable,
 };
 use crate::types::{BinaryInfo, CallGraph, FunctionInfo, Instruction};
 
@@ -54,6 +55,12 @@ pub trait AnalysisEngine: Send + Sync {
     /// signature that does not parse, are returned as messages rather than failing the rest.
     fn apply_annotations(&self, _annotations: &ProjectAnnotations) -> CoreResult<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    /// Continues with the part of the analysis that looks at the program as a whole, and stops
+    /// when the time is up. Functions decompiled before it is done can improve later.
+    fn settle(&self, _time: Duration) -> CoreResult<Progress> {
+        Ok(Progress::default())
     }
 
     fn xrefs(&self) -> CoreResult<Arc<XrefTable>> {

@@ -271,6 +271,23 @@ pub struct LoadOptions {
     pub slice: Option<crate::types::ArchKind>,
 }
 
+/// How much of a long task is done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+}
+
+impl Progress {
+    pub fn is_done(self) -> bool {
+        self.done >= self.total
+    }
+
+    pub fn percent(self) -> usize {
+        self.done * 100 / self.total.max(1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

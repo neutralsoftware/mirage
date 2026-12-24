@@ -29,6 +29,9 @@ use mirage_core::{
 use crate::image::Image;
 use crate::lift::Lifter;
 use crate::markup::{self, Node};
+use crate::names;
+use crate::shapes::Study;
+use crate::study::{self, Allocators};
 use crate::sweep::Conventions;
 
 /// A variable at a fixed offset from the stack pointer on entry.
@@ -37,6 +40,8 @@ pub struct StackLocal {
     pub name: String,
     pub ty: CType,
     pub offset: i64,
+    /// Found in the code, so its name means nothing.
+    pub is_learned: bool,
 }
 
 /// What the decompiler should know about one function.
@@ -66,6 +71,8 @@ pub trait Surroundings {
     /// Address of a printed function or global name.
     fn resolve(&self, name: &str) -> Option<Address>;
     fn text_at(&self, address: Address) -> Option<String>;
+    /// What the parameters of a function are called.
+    fn parameters(&self, address: Address) -> Vec<String>;
 }
 
 /// Processors with separate memories for code and data. ELF files put the data this far up.
@@ -972,7 +979,78 @@ impl Backend {
             declared: Vec::new(),
             proto: 0..0,
         };
-        Ok(reader.read(address, &root))
+        let mut out = reader.read(address, &root);
+        let locals = facts.locals.iter().filter(|local| !local.is_learned);
+        let params = facts.sig.iter().flat_map(|sig| &sig.params);
+        let chosen = locals.map(|local| local.name.clone());
+        let chosen = chosen.chain(params.map(|param| param.name.clone()));
+        names::improve(&mut out, &chosen.collect(), |callee| {
+            around.parameters(callee)
+        });
+        // The signature is the first thing in the listing.
+        out.signature = signature_of(&out);
+        Ok(out)
+    }
+
+    /// Finds out what a function takes, returns and does with memory. `is_open` leaves out what
+    /// is known about its prototype.
+    pub fn study(
+        &mut self,
+        address: Address,
+        leaves: &[Address],
+        is_open: bool,
+        allocators: &Allocators,
+    ) -> CoreResult<Study> {
+        guard(address, || {
+            self.mark_tail_calls(address, leaves)?;
+            let symbol = *self
+                .functions
+                .get(&address)
+                .ok_or_else(|| Error::Lowlevel("not a known function".into()))?;
+            if is_open {
+                self.arch().with_function(symbol, |fd, glb| {
+                    unlock_prototype(fd, glb);
+                    Ok(())
+                })?;
+            }
+            let study = self.arch().with_function(symbol, |fd, glb| {
+                if fd.has_no_code() {
+                    return Err(Error::Lowlevel("there is no code here".into()));
+                }
+                let result = analyze(fd, glb).map(|()| study::read(fd, glb, allocators));
+                glb.clear_analysis(fd);
+                result
+            });
+            if is_open && let Some(facts) = self.declared.get(&address).cloned() {
+                self.set_signature(symbol, &facts)?;
+            }
+            study
+        })
+    }
+
+    /// Adds structures that were found in the code. Known types stay as they are.
+    pub fn add_types(&mut self, found: &TypeLibrary) -> CoreResult<()> {
+        let is_open = |types: &TypeLibrary, name: &str| {
+            types
+                .types
+                .get(name)
+                .is_none_or(|def| def.kind == TypeKind::Opaque)
+        };
+        let mut unfinished = Vec::new();
+        for (name, def) in &found.types {
+            if !is_open(&self.types, name) {
+                continue;
+            }
+            self.types.types.insert(name.clone(), def.clone());
+            // Mentioned already, when all that was known was the name.
+            if self.lowered.remove(name).is_some() {
+                unfinished.push(name.clone());
+            }
+        }
+        for name in unfinished {
+            guard(0, || self.lower_named(&name).map(|_| ()))?;
+        }
+        Ok(())
     }
 
     /// Gives calls such as `printf("%d", x)` the arguments their format string asks for.
@@ -1218,12 +1296,19 @@ fn apply_edits(
         }
     }
 
-    let names: std::collections::BTreeSet<&String> =
-        edits.names.keys().chain(edits.types.keys()).collect();
-    for original in names {
+    let wanted: BTreeSet<&String> = edits.names.keys().chain(edits.types.keys()).collect();
+    for original in wanted {
         let mut found = Vec::new();
         glb.symboltab_ref()?
             .scope_find_by_name(scope, original, &mut found);
+        if found.is_empty()
+            && let Some(stem) = names::stem(original)
+        {
+            // Automatic names begin with the type, which can be known better than last time.
+            let table = glb.symboltab_ref()?;
+            let all = table.scope(scope).nametree.values().copied();
+            found.extend(all.filter(|&id| names::stem(table.symbol(id).get_name()) == Some(stem)));
+        }
         let Some(&id) = found.iter().find(|&&id| {
             glb.symboltab_ref()
                 .is_ok_and(|t| t.symbol(id).get_category() != Symbol::FUNCTION_PARAMETER)
@@ -1308,15 +1393,6 @@ impl Reader<'_> {
         for token in heading.filter(|t| t.kind == TokenKind::Function).take(1) {
             token.text.clone_from(&self.name);
         }
-        let proto: Vec<String> = out.lines[self.proto.clone()]
-            .iter()
-            .map(CodeLine::text)
-            .collect();
-        out.signature = proto
-            .join(" ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
         self.drop_unused(&mut out);
         // Says nothing about the program.
         out.lines.retain(|line| {
@@ -1552,6 +1628,22 @@ impl Reader<'_> {
             is_param,
         });
     }
+}
+
+/// The prototype in the listing, as one line.
+fn signature_of(code: &Decompilation) -> String {
+    let lines = code.lines.iter();
+    let lines = lines.skip_while(|line| {
+        line.tokens
+            .iter()
+            .all(|t| t.kind == TokenKind::Comment || t.text.trim().is_empty())
+    });
+    let text: Vec<String> = lines
+        .map(CodeLine::text)
+        .take_while(|line| !line.trim_start().starts_with('{'))
+        .collect();
+    let text = text.join(" ");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Spacing as people write it, and `stdout` for the pointer the loader fills in.

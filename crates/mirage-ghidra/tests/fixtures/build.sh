@@ -5,7 +5,7 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 work=/tmp/mirage-fixtures
 mkdir -p "$work"
-cp "$here"/*.c "$here"/*.h "$work"
+cp "$here"/*.c "$here"/*.cpp "$here"/*.h "$work"
 cd "$work"
 export ZIG_GLOBAL_CACHE_DIR="$work/zig"
 zig cc -target x86_64-linux-gnu.2.28 -O1 -g -fno-sanitize=all -o shop.elf shop.c
@@ -43,6 +43,12 @@ linux-mips mips-linux-gnueabihf.2.28
 TARGETS
 # A stripped program that contains the library.
 zig cc -target x86_64-linux-gnu.2.28 -O1 -s -fno-sanitize=all -o uses-stack.elf uses-stack.c libstack-linux-x64.a
+# Programs whose types have to be found in the code.
+zig cc -target aarch64-linux-gnu.2.28 -O2 -s -fno-sanitize=all -o words-arm64.elf words.c
+zig cc -target arm-linux-gnueabihf.2.28 -O2 -s -fno-sanitize=all -o words-arm.elf words.c
+x86_64-w64-mingw32-gcc -O2 -s -o words.exe words.c
+zig c++ -target x86_64-linux-gnu.2.28 -O1 -g0 -fno-sanitize=all -c -o figures.o figures.cpp
+cp words* figures.o "$here"
 cp shop-*.elf uses-stack.elf libstack-*.a "$here"
 cp shop.elf shop-stripped-arm64.elf shop-stripped.exe scene.exe scene.pdb "$here"
 rm -r "$work"

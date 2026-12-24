@@ -352,7 +352,7 @@ pub fn parse_declaration(text: &str, model: DataModel) -> Option<Declaration> {
     for convention in conventions {
         ret = ret.strip_suffix(convention).unwrap_or(ret).trim();
     }
-    while name.starts_with(['*', '&']) {
+    if name.starts_with(['*', '&']) {
         return None;
     }
     if name.is_empty() {

@@ -1,10 +1,11 @@
 //! What the engine recovers from the small programs in `fixtures`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use mirage_core::{
     AnalysisEngine, ArchKind, BinaryFormat, CoreError, FunctionInfo, FunctionOrigin, LoadOptions,
-    Pattern, ProjectAnnotations, RecoveredType, XrefKind,
+    Pattern, ProjectAnnotations, RecoveredType, TypeKind, XrefKind,
 };
 use mirage_ghidra::GhidraEngine;
 
@@ -451,4 +452,98 @@ fn code_ends_with_a_call_that_ends_the_function() {
     // The function after it starts with a check of this variable.
     assert_contains(&code, &["has no image-section"]);
     assert!(!code.contains("data_1400070d0"), "{code}");
+}
+
+fn settled(name: &str) -> GhidraEngine {
+    let engine = load(name);
+    let progress = engine.settle(Duration::from_secs(60)).unwrap();
+    assert!(progress.is_done(), "{name}");
+    engine
+}
+
+/// Code of the function that calls another one.
+fn caller_of(engine: &GhidraEngine, callee: &str) -> String {
+    let functions = engine.functions().unwrap();
+    let codes = functions
+        .iter()
+        .filter(|f| f.is_auto_named())
+        .map(|f| engine.decompile(f.address).unwrap());
+    let found = codes.into_iter().find(|code| code.contains(callee));
+    found.unwrap_or_else(|| panic!("nothing calls {callee}"))
+}
+
+#[test]
+fn structures_are_found_in_stripped_programs() {
+    for (name, size) in [
+        ("words-arm64.elf", 0x88),
+        ("words-arm.elf", 0x44),
+        ("words.exe", 0x88),
+    ] {
+        let engine = settled(name);
+        let types = engine.types().unwrap();
+        let node = types.types.values().find(|def| match &def.kind {
+            TypeKind::Struct { fields, .. } => {
+                fields.iter().any(|f| f.name == "next") && fields.len() == 3
+            }
+            _ => false,
+        });
+        let node = node.unwrap_or_else(|| panic!("{name}: no list in {:#?}", types.types));
+        assert_contains(
+            &node.definition(),
+            &[
+                "char *field_0;",
+                "int field_",
+                &format!("{} *next;", node.name),
+            ],
+        );
+        if name.ends_with(".elf") {
+            let table = types.types.values().find(|def| {
+                def.definition()
+                    .contains(&format!("{} *field_0[16];", node.name))
+            });
+            let kind = table.map(|table| &table.kind);
+            assert!(
+                matches!(kind, Some(TypeKind::Struct { size: found, .. }) if *found == size),
+                "{name}: {kind:?}"
+            );
+        }
+        let put = caller_of(&engine, "strdup(");
+        assert_contains(
+            &put,
+            &["copy = ", "strdup(text);", "->next = ", "->field_0 = copy;"],
+        );
+    }
+}
+
+#[test]
+fn names_survive_what_is_learned_later() {
+    let engine = load("words-arm64.elf");
+    let functions = engine.functions().unwrap();
+    let find = functions.iter().find(|f| f.is_auto_named()).unwrap();
+    let before = engine.decompile_function(find.address).unwrap();
+    let result = before.locals.iter().rfind(|l| !l.is_param);
+    let mut edits = ProjectAnnotations::default();
+    let names = edits.locals.entry(find.address).or_default();
+    names.insert(result.unwrap().original.clone(), "wanted".into());
+    engine.apply_annotations(&edits).unwrap();
+    engine.settle(Duration::from_secs(60)).unwrap();
+    assert_contains(
+        &engine.decompile(find.address).unwrap(),
+        &["*wanted;", "wanted = wanted->next;", "return wanted;"],
+    );
+}
+
+#[test]
+fn virtual_functions_are_called_by_name() {
+    let engine = settled("figures.o");
+    assert_contains(
+        &code(&engine, "Canvas::total"),
+        &[
+            "double Canvas::total(Canvas *this)",
+            "->vtable->area)(",
+            "return",
+        ],
+    );
+    let canvas = engine.types().unwrap().types["Canvas"].definition();
+    assert_contains(&canvas, &["int field_40;", "double field_48;"]);
 }

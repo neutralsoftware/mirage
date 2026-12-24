@@ -1,9 +1,10 @@
 //! Prints what the engine finds: `dump <binary> [function...]`.
 //!
+//! `RAW=1` skips the study of the whole program, `TYPES=1` prints the types.
 //! `STRINGS=1` prints the strings instead, `LISTING=1` adds the instructions with their references and `GRAPH=1` draws the flow graph.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mirage_core::AnalysisEngine;
 use mirage_ghidra::GhidraEngine;
@@ -23,6 +24,15 @@ fn main() {
     engine.load_binary(Path::new(&path)).unwrap();
     let loading = start.elapsed();
     let info = engine.binary_info().unwrap();
+    if std::env::var_os("RAW").is_none() {
+        let start = Instant::now();
+        let progress = engine.settle(Duration::from_secs(600)).unwrap();
+        println!(
+            "studied {} functions in {:?}",
+            progress.done,
+            start.elapsed()
+        );
+    }
     let functions = engine.functions().unwrap();
     println!(
         "{:?} {:?} {} | {} functions, {} unnamed | {} xrefs, {} strings, {} imports, {} types | {:?} | {loading:?}",
@@ -48,6 +58,11 @@ fn main() {
             println!("{:#x} {:?} {}", s.address, s.text, from.join(" "));
         }
         return;
+    }
+    if std::env::var_os("TYPES").is_some() {
+        for def in engine.types().unwrap().types.values() {
+            println!("{}\n", def.definition());
+        }
     }
     if wanted.is_empty() {
         for f in functions.iter().take(60) {

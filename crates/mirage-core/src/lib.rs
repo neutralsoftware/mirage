@@ -30,7 +30,8 @@ pub use heuristics::{
 pub use pattern::{Pattern, hex};
 pub use program::{
     CodeLine, CodeToken, DataSymbol, Decompilation, ExportInfo, ImportInfo, LoadOptions, LocalVar,
-    ProcessorInfo, SourceLocation, StringInfo, TextEncoding, TokenKind, Xref, XrefKind, XrefTable,
+    ProcessorInfo, Progress, SourceLocation, StringInfo, TextEncoding, TokenKind, Xref, XrefKind,
+    XrefTable,
 };
 pub use textgraph::{Branch, Ink, TextGraph, call_tree};
 pub use types::{
