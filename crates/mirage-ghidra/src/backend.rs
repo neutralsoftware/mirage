@@ -75,6 +75,29 @@ pub struct FunctionFacts {
     pub locals: Vec<StackLocal>,
 }
 
+impl FunctionFacts {
+    /// The same with pointers to nothing in particular instead of pointers to structures.
+    fn without_structures(&self) -> Self {
+        fn has_structure(ty: &CType) -> bool {
+            match ty {
+                CType::Named(_) => true,
+                CType::Pointer(inner) | CType::Array(inner, _) => has_structure(inner),
+                _ => false,
+            }
+        }
+        let mut plain = self.clone();
+        let sig = plain.sig.as_mut();
+        let params = sig.into_iter().flat_map(|sig| &mut sig.params);
+        for ty in params.map(|param| &mut param.ty) {
+            if matches!(ty, CType::Pointer(inner) if has_structure(inner)) {
+                *ty = CType::Pointer(Box::new(CType::Void));
+            }
+        }
+        plain.locals.retain(|local| !has_structure(&local.ty));
+        plain
+    }
+}
+
 /// Edits to the variables of one function, keyed by their original names.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LocalEdits {
@@ -1062,10 +1085,32 @@ impl Backend {
         leaves: &[Address],
         around: &dyn Surroundings,
     ) -> CoreResult<Decompilation> {
-        guard(address, || {
+        let result = guard(address, || {
             self.mark_tail_calls(address, leaves)?;
             self.decompile_inner(address, edits, around)
-        })
+        });
+        let known = self.declared.get(&address).cloned().unwrap_or_default();
+        let plain = known.without_structures();
+        if result.is_ok() || plain == known {
+            return result;
+        }
+        // The decompiler cannot index into a part of a union, which strings are made of. Code with
+        // plainer types is better than none.
+        let again = guard(address, || {
+            self.set_facts(address, plain)?;
+            self.decompile_inner(address, edits, around)
+        });
+        guard(address, || self.set_facts(address, known))?;
+        again.or(result)
+    }
+
+    fn set_facts(&mut self, address: Address, facts: FunctionFacts) -> Result<()> {
+        if let Some(&symbol) = self.functions.get(&address) {
+            self.set_signature(symbol, &facts)?;
+            self.set_debug_locals(address, symbol, &facts.locals)?;
+            self.declared.insert(address, facts);
+        }
+        Ok(())
     }
 
     /// Jumps to other functions are calls that return right after.
