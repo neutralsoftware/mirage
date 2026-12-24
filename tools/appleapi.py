@@ -32,11 +32,16 @@ SMALL = {"uint8_t": 1, "int8_t": 1, "unsigned char": 1, "char": 1, "uint16_t": 2
 WIDE = {"NSInteger", "NSUInteger", "long", "unsigned long", "int64_t", "uint64_t", "size_t", "CFIndex", "CFOptionFlags", "long long", "unsigned long long", "ssize_t"}
 KEYWORDS = {"default", "class", "new", "delete", "this", "operator", "template", "register", "union", "struct", "int", "char", "long", "float", "double", "short", "void", "switch", "case", "auto", "extern", "volatile"}
 # Part of the runtime or the C library rather than of a framework.
+# Types that hold any number, although some constants have them.
+PLAIN = {"NSInteger", "NSUInteger", "CFIndex", "CFOptionFlags", "OSStatus", "CFTypeID", "CGError", "BOOL", "SInt32", "UInt32", "OSType"} - {"CGError"}
+
 PRELUDE = {
     "Tobjc_object": "struct objc_object { Class isa; };",
-    "Tobjc_class": "struct objc_class;",
+    "Tobjc_class": "struct objc_class { struct objc_class *isa; struct objc_class *superclass; void *cache; void *vtable; void *data; };",
     "TClass": "typedef struct objc_class *Class;",
     "Tid": "typedef struct objc_object *id;",
+    "Tobjc_super": "struct objc_super { id receiver; Class super_class; };",
+    "TNSConstantString": "struct NSConstantString { Class isa; int flags; char *characters; unsigned long length; };",
     "Tobjc_selector": "struct objc_selector;",
     "TSEL": "typedef struct objc_selector *SEL;",
     "TBOOL": "typedef bool BOOL;",
@@ -121,6 +126,14 @@ PRELUDE = {
     "Fobjc_getClass": "Class objc_getClass(char *name);",
     "Fobjc_lookUpClass": "Class objc_lookUpClass(char *name);",
     "Fobjc_opt_class": "Class objc_opt_class(id object);",
+    "Fobjc_opt_self": "id objc_opt_self(id object);",
+    "Fobjc_opt_new": "id objc_opt_new(Class class_name);",
+    "Fobjc_alloc": "id objc_alloc(Class class_name);",
+    "Fobjc_alloc_init": "id objc_alloc_init(Class class_name);",
+    "Fobjc_allocWithZone": "id objc_allocWithZone(Class class_name);",
+    "Fobjc_msgSend": "id objc_msgSend(id self, SEL op, ...);",
+    "Fobjc_msgSendSuper": "id objc_msgSendSuper(objc_super *super, SEL op, ...);",
+    "Fobjc_msgSendSuper2": "id objc_msgSendSuper2(objc_super *super, SEL op, ...);",
     "Fobject_getClass": "Class object_getClass(id object);",
     "Fobject_getClassName": "char *object_getClassName(id object);",
     "Fclass_getName": "char *class_getName(Class class_name);",
@@ -412,6 +425,8 @@ class Writer:
 
     def constant(self, ty, name, value):
         ty = ty.split("::")[-1]
+        if ty in PLAIN:
+            return  # Every number would look like the constant.
         value = re.sub(r"\bSelf\((.*)\)$", r"\1", value.strip())
         value = re.sub(rf"\b{ty}\((.*)\)$", r"\1", value)
         value = re.sub(r"(\w+::)*(\w+)(\.0|\.bits\(\))", lambda m: self.value_of(ty, m[2]), value)
