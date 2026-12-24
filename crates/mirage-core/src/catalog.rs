@@ -4,8 +4,8 @@
 use std::io::Read;
 use std::sync::OnceLock;
 
-use crate::cparse::{parse_header, parse_signature};
-use crate::ctypes::{DataModel, FuncSig, TypeKind, TypeLibrary};
+use crate::cparse::{parse_header, parse_signature, parse_type};
+use crate::ctypes::{CType, DataModel, FuncSig, TypeKind, TypeLibrary};
 use crate::types::ArchKind;
 
 /// One line per name, sorted: a letter for the kind, the name, a tab and C.
@@ -26,6 +26,7 @@ pub struct Catalog {
 }
 
 const WINDOWS: &[u8] = include_bytes!("../catalogs/windows.txt.gz");
+const APPLE: &[u8] = include_bytes!("../catalogs/apple.txt.gz");
 
 fn unpack(packed: &[u8]) -> Text {
     let mut text = String::new();
@@ -89,6 +90,17 @@ impl Catalog {
         }
     }
 
+    /// Frameworks look the same on every processor that Apple still supports.
+    pub fn apple(model: DataModel) -> Self {
+        static TEXT: OnceLock<Text> = OnceLock::new();
+        Self {
+            text: TEXT.get_or_init(|| unpack(APPLE)),
+            model,
+            types: b"T",
+            functions: b"F",
+        }
+    }
+
     fn type_text(&self, name: &str) -> Option<&'static str> {
         let text = self.text;
         self.types.iter().find_map(|&kind| text.find(kind, name))
@@ -121,6 +133,61 @@ impl Catalog {
         let parsed = parse_signature(text, self.model, library);
         debug_assert!(parsed.is_ok(), "{name}: {parsed:?}");
         parsed.ok()
+    }
+
+    /// The class that a class extends. The root of all has none.
+    pub fn superclass(&self, class: &str) -> Option<&'static str> {
+        let text = self.text;
+        text.find(b'C', class).filter(|base| !base.is_empty())
+    }
+
+    pub fn has_class(&self, class: &str) -> bool {
+        self.text.find(b'C', class).is_some()
+    }
+
+    /// Looks up a method of a class or one that it extends. The object and the selector are not
+    /// among the parameters.
+    pub fn method(
+        &self,
+        class: &str,
+        selector: &str,
+        is_static: bool,
+        library: &mut TypeLibrary,
+    ) -> Option<FuncSig> {
+        let sign = if is_static { '+' } else { '-' };
+        let mut class = class;
+        for _ in 0..32 {
+            let found = self.text.find(b'M', &format!("{sign}[{class} {selector}]"));
+            if let Some(text) = found {
+                return self.message(text, library);
+            }
+            class = self.superclass(class)?;
+        }
+        None
+    }
+
+    /// What a message means when nothing is known about who gets it.
+    pub fn selector(&self, selector: &str, library: &mut TypeLibrary) -> Option<FuncSig> {
+        let text = self.text;
+        self.message(text.find(b'S', selector)?, library)
+    }
+
+    fn message(&self, text: &str, library: &mut TypeLibrary) -> Option<FuncSig> {
+        let (result, params) = text.split_at(text.find('(')?);
+        self.complete(text, library);
+        let declaration = format!("{result} method{params};");
+        let parsed = parse_signature(&declaration, self.model, library);
+        debug_assert!(parsed.is_ok(), "{text}: {parsed:?}");
+        parsed.ok().map(|(_, sig)| sig)
+    }
+
+    /// The type of a variable that a library exports.
+    pub fn variable(&self, name: &str, library: &mut TypeLibrary) -> Option<CType> {
+        let text = self.text;
+        let found = |name: &str| text.find(b'V', name);
+        let text = found(name).or_else(|| found(name.strip_prefix('_')?))?;
+        self.complete(text, library);
+        parse_type(text, self.model, library).ok()
     }
 
     /// Adds the definition of a type. Types it only points to are added by name.
@@ -213,7 +280,6 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ctypes::CType;
 
     #[test]
     fn windows_functions_come_with_their_types() {
@@ -262,33 +328,72 @@ mod tests {
         assert_eq!(catalog.guid(&id), Some("IID_IUnknown"));
     }
 
-    /// Every line has to be something that the parser understands. Takes a while.
     #[test]
-    fn everything_in_the_catalogs_parses() {
-        let catalog = Catalog::windows(ArchKind::X86_64, DataModel::LLP64);
-        let mut library = crate::libs::standard_library(true, DataModel::LLP64);
+    fn frameworks_know_their_classes() {
+        let catalog = Catalog::apple(DataModel::LP64);
+        let mut library = crate::libs::standard_library(false, DataModel::LP64);
+        let mut method = |class: &str, selector: &str, is_static: bool| {
+            let sig = catalog.method(class, selector, is_static, &mut library);
+            sig.map(|sig| sig.declare("m"))
+        };
+        assert_eq!(
+            method("NSMutableString", "length", false).unwrap(),
+            "NSUInteger m(void)"
+        );
+        let format = method("NSString", "stringWithFormat:", true).unwrap();
+        assert_eq!(format, "NSString *m(NSString *format, ...)");
+        assert_eq!(method("NSString", "stringWithFormat:", false), None);
+        let write = "writeToFile:atomically:encoding:error:";
+        let write = method("NSString", write, false).unwrap();
+        assert!(
+            write.ends_with("NSStringEncoding enc, NSError **error)"),
+            "{write}"
+        );
+        let (_, sig) = catalog.function("CGRectGetWidth", &mut library).unwrap();
+        assert_eq!(
+            library.layout(&sig.params[0].ty, DataModel::LP64),
+            Some((32, 8))
+        );
+        let key = catalog.variable("_NSFilePathErrorKey", &mut library);
+        assert_eq!(key, Some(CType::named("NSErrorUserInfoKey")));
+    }
+
+    /// Every line has to be something that the parser understands. This takes one of a few, but
+    /// other ones each time the catalog changes.
+    fn check(catalog: Catalog, is_windows: bool) {
+        let mut library = crate::libs::standard_library(is_windows, catalog.model);
         let mut wrong = Vec::new();
-        for (n, line) in catalog.text.text.lines().enumerate() {
-            // One of a few, but other ones each time the catalog changes.
-            if n % 7 != 0 {
-                continue;
-            }
+        for line in catalog.text.text.lines().step_by(7) {
             let (key, text) = line.split_once('\t').unwrap();
             assert_eq!(catalog.text.find(key.as_bytes()[0], &key[1..]), Some(text));
-            if key.starts_with(['T', 'F']) {
+            let mut parse = |text: &str| {
                 catalog.complete(text, &mut library);
-                if let Err(err) =
-                    parse_header(&text.replace('\u{b}', "\n"), catalog.model, &library)
-                {
+                let text = text.replace('\u{b}', "\n");
+                if let Err(err) = parse_header(&text, catalog.model, &library) {
                     wrong.push(format!("{key}: {err}"));
                 }
+            };
+            match key.as_bytes()[0] {
+                b'T' | b'F' => parse(text),
+                b'V' => parse(&format!("typedef {text} variable;")),
+                b'M' | b'S' => {
+                    let (result, params) = text.split_at(text.find('(').unwrap());
+                    parse(&format!("{result} method{params};"));
+                }
+                _ => {}
             }
         }
-        assert!(
-            wrong.is_empty(),
-            "{} wrong: {:#?}",
-            wrong.len(),
-            &wrong[..wrong.len().min(40)]
-        );
+        let some = &wrong[..wrong.len().min(40)];
+        assert!(wrong.is_empty(), "{} wrong: {some:#?}", wrong.len());
+    }
+
+    #[test]
+    fn everything_in_the_windows_catalog_parses() {
+        check(Catalog::windows(ArchKind::X86_64, DataModel::LLP64), true);
+    }
+
+    #[test]
+    fn everything_in_the_apple_catalog_parses() {
+        check(Catalog::apple(DataModel::LP64), false);
     }
 }
