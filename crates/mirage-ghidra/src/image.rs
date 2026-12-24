@@ -1,7 +1,7 @@
 //! Everything the object file itself says about a program: sections, symbols, imports, exports,
 //! function tables and relocated pointers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::Path;
 
@@ -11,7 +11,7 @@ use mirage_core::{
 };
 use object::read::macho::{
     FatArch, LoadCommandVariant, MachHeader, MachOFatFile32, MachOFatFile64, MachOFile, Nlist,
-    Section as _,
+    Section as _, Segment as _,
 };
 use object::read::pe::{ImageNtHeaders, ImageThunkData as _, Import, PeFile};
 use object::{
@@ -39,6 +39,13 @@ pub struct Mapping {
     pub file: Range<usize>,
 }
 
+/// A symbol of another library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bound {
+    pub symbol: String,
+    pub library: Option<String>,
+}
+
 pub struct Image {
     pub info: BinaryInfo,
     /// The file, or the preferred slice of a universal binary.
@@ -51,6 +58,8 @@ pub struct Image {
     pub exports: Vec<ExportInfo>,
     /// Pointers stored in data, decoded from relocations or fixups.
     pub pointers: Vec<(Address, Address)>,
+    /// Places that the loader of macOS fills with the address of a symbol in another library.
+    pub bound: BTreeMap<Address, Bound>,
     pub build_id: Option<Vec<u8>>,
     /// Set when `bytes` is memory as it is, starting here, instead of an executable file.
     pub flat: Option<Address>,
@@ -67,6 +76,10 @@ pub struct Image {
     pub members: BTreeMap<Address, String>,
     /// Bytes of code that depend on where other things are.
     pub patched: Vec<Range<Address>>,
+    /// Whether the file says where its pointers are.
+    pub uses_fixups: bool,
+    /// Whether the file lists where every function begins.
+    pub lists_functions: bool,
 }
 
 impl Image {
@@ -82,6 +95,7 @@ impl Image {
             imports: Vec::new(),
             exports: Vec::new(),
             pointers: Vec::new(),
+            bound: BTreeMap::new(),
             build_id: None,
             flat: None,
             is_windows: false,
@@ -91,6 +105,8 @@ impl Image {
             debug: Vec::new(),
             members: BTreeMap::new(),
             patched: Vec::new(),
+            uses_fixups: false,
+            lists_functions: false,
         }
     }
 
@@ -1128,6 +1144,7 @@ impl Image {
     ) {
         let endian = macho.endian();
         let mut libraries = Vec::new();
+        let mut fixups = Fixups::default();
         let mut indirect: &[object::U32<Endianness>] = &[];
         let mut starts = Vec::new();
         if let Ok(mut commands) = macho.macho_load_commands() {
@@ -1155,11 +1172,23 @@ impl Image {
                         let size = data.datasize.get(endian) as usize;
                         starts = uleb_deltas(bytes.get(offset..offset + size).unwrap_or(&[]));
                     }
+                    Ok(LoadCommandVariant::LinkeditData(data))
+                        if command.cmd() == object::macho::LC_DYLD_CHAINED_FIXUPS =>
+                    {
+                        self.uses_fixups = true;
+                        // Whatever can be read of a damaged table is better than nothing.
+                        let _ = fixups.read_chains(macho, data, bytes);
+                    }
+                    Ok(LoadCommandVariant::DyldInfo(info)) => {
+                        let _ = fixups.read_binds(macho, info, bytes);
+                    }
                     _ => {}
                 }
             }
         }
+        self.apply_fixups(fixups, macho, &libraries);
         let mut address = self.info.image_base;
+        self.lists_functions = starts.len() > 1;
         for delta in starts {
             address += delta;
             if self.is_code(address) {
@@ -1219,11 +1248,37 @@ impl Image {
         self.imports.extend(found.into_values());
     }
 
+    fn apply_fixups<Mach: MachHeader<Endian = Endianness>>(
+        &mut self,
+        fixups: Fixups,
+        macho: &MachOFile<'_, Mach>,
+        libraries: &[String],
+    ) {
+        self.pointers.extend(fixups.pointers);
+        // The program can have its own version of what it asks for.
+        let own: HashMap<&str, Address> = macho
+            .symbols()
+            .filter(|symbol| symbol.is_definition())
+            .filter_map(|symbol| Some((symbol.name().ok()?, symbol.address())))
+            .collect();
+        for (slot, symbol, library) in fixups.binds {
+            if let Some(&target) = own.get(symbol.as_str()) {
+                self.pointers.push((slot, target));
+                continue;
+            }
+            let library = library.and_then(|n| libraries.get(n).cloned());
+            self.bound.insert(slot, Bound { symbol, library });
+        }
+    }
+
     /// Finds pointers in formats that store them as plain values.
     fn collect_plain_pointers(&mut self) {
         let word = self.pointer_size();
-        if word < 4 || !self.debug.is_empty() || !self.patched.is_empty() {
-            return; // Too many numbers look like addresses, or relocations told already.
+        if word < 4 || !self.debug.is_empty() || !self.patched.is_empty() || self.uses_fixups {
+            // Too many numbers look like addresses, or relocations told already.
+            self.pointers.sort_unstable();
+            self.pointers.dedup_by_key(|(slot, _)| *slot);
+            return;
         }
         let is_arm = self.info.arch == ArchKind::Arm;
         let big = self.info.big_endian;
@@ -1264,11 +1319,13 @@ impl Image {
                 } else {
                     Some(raw)
                 };
+                let slot = section.address + (n * word) as u64;
                 if let Some(target) = target
+                    && !self.bound.contains_key(&slot)
                     && !(is_arm && target % 2 == 1 && !self.is_code(target))
                     && self.is_mapped(target)
                 {
-                    found.push((section.address + (n * word) as u64, target));
+                    found.push((slot, target));
                 }
             }
         }
@@ -1286,6 +1343,107 @@ impl Image {
         }
         self.pointers.sort_unstable();
         self.pointers.dedup_by_key(|(slot, _)| *slot);
+    }
+}
+
+/// What the loader of macOS does to a file before it runs.
+#[derive(Default)]
+struct Fixups {
+    pointers: Vec<(Address, Address)>,
+    /// Place, symbol and the position of its library.
+    binds: Vec<(Address, String, Option<usize>)>,
+}
+
+impl Fixups {
+    fn library(dylib: object::macho::BindDylib) -> Option<usize> {
+        usize::try_from(dylib.0).ok()?.checked_sub(1)
+    }
+
+    fn segments<Mach: MachHeader<Endian = Endianness>>(
+        macho: &MachOFile<'_, Mach>,
+    ) -> Vec<(Address, Range<u64>, Vec<u8>)> {
+        let endian = macho.endian();
+        let segments = macho.segments().map(|segment| {
+            let raw = segment.macho_segment();
+            let name = raw.name().to_vec();
+            let start: u64 = raw.vmaddr(endian).into();
+            let (offset, size): (u64, u64) =
+                (raw.fileoff(endian).into(), raw.filesize(endian).into());
+            (start, offset..offset + size, name)
+        });
+        segments.collect()
+    }
+
+    fn read_chains<Mach: MachHeader<Endian = Endianness>>(
+        &mut self,
+        macho: &MachOFile<'_, Mach>,
+        data: &object::macho::LinkeditDataCommand<Endianness>,
+        bytes: &[u8],
+    ) -> object::read::Result<()> {
+        use object::read::macho::Fixup;
+        let endian = macho.endian();
+        let segments = Self::segments(macho);
+        let text = segments.iter().find(|(_, _, name)| name == b"__TEXT");
+        let base = text.map_or(0, |(address, _, _)| *address);
+        let chains = data.chained_fixups(endian, bytes)?;
+        let mut imports = Vec::new();
+        let mut iterator = chains.imports(endian)?;
+        while let Some(import) = iterator.next()? {
+            let name = String::from_utf8_lossy(import.name).into_owned();
+            imports.push((name, Self::library(import.dylib)));
+        }
+        let mut iterator = chains.segments(endian)?;
+        while let Some(chain) = iterator.next()? {
+            let Some((start, file, _)) = segments.get(chain.index() as usize) else {
+                continue;
+            };
+            let data = bytes.get(file.start as usize..file.end as usize);
+            let mut fixups = chain.fixups(endian, base, data.unwrap_or_default());
+            while let Some((offset, fixup)) = fixups.next()? {
+                match fixup {
+                    Fixup::Rebase(to) => {
+                        // The top byte is a tag.
+                        let target = to.target_offset & 0x00ff_ffff_ffff_ffff;
+                        self.pointers
+                            .push((start + offset, base.wrapping_add(target)));
+                    }
+                    Fixup::Bind(to) => {
+                        if let Some((name, library)) = imports.get(to.ordinal as usize) {
+                            self.binds.push((start + offset, name.clone(), *library));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_binds<Mach: MachHeader<Endian = Endianness>>(
+        &mut self,
+        macho: &MachOFile<'_, Mach>,
+        info: &object::macho::DyldInfoCommand<Endianness>,
+        bytes: &[u8],
+    ) -> object::read::Result<()> {
+        let endian = macho.endian();
+        let segments = Self::segments(macho);
+        let word = if macho.is_64() { 8 } else { 4 };
+        let tables = [
+            info.binds(endian, bytes, word),
+            info.lazy_binds(endian, bytes, word),
+            info.weak_binds(endian, bytes, word),
+        ];
+        for mut table in tables.into_iter().flatten() {
+            while let Some(bind) = table.next()? {
+                let Some((start, _, _)) = segments.get(usize::from(bind.segment_index)) else {
+                    continue;
+                };
+                let name = String::from_utf8_lossy(bind.symbol).into_owned();
+                let place = start.wrapping_add(bind.segment_offset);
+                self.binds.push((place, name, Self::library(bind.dylib)));
+            }
+        }
+        Ok(())
     }
 }
 

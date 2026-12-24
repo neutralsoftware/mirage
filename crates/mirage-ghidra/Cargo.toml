@@ -13,5 +13,6 @@ pdb2.workspace = true
 iced-x86.workspace = true
 rustc-demangle.workspace = true
 cpp_demangle.workspace = true
+demangler.workspace = true
 msvc-demangler.workspace = true
 thiserror.workspace = true

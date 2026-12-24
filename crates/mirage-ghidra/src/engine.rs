@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ use crate::debug::{self, DebugInfo};
 use crate::image::Image;
 use crate::learn::{self, Callback, Given, Learning, World};
 use crate::lift::Lifter;
+use crate::objc::{self, Metadata, Receiver};
 use crate::shapes::Study;
 use crate::signature::{self, Signatures};
 use crate::study::Known;
@@ -46,11 +47,42 @@ struct Loaded {
     /// Everything there is on the platform.
     catalog: Option<Catalog>,
     runtime: Runtime,
+    /// What an Objective-C program says about itself.
+    objc: Arc<Metadata>,
     debug: DebugInfo,
     /// Functions whose prototypes come from C++ symbols, with the class or namespace they are in.
     mangled: HashMap<Address, Option<String>>,
     allocators: HashMap<Address, usize>,
     vtables: Vec<VTable>,
+    /// Functions whose callers keep what they return.
+    wanted: HashSet<Address>,
+}
+
+/// Whether the instruction after a call takes the result somewhere.
+fn keeps_result(image: &Image, call: Address) -> bool {
+    match image.info.arch {
+        ArchKind::Aarch64 => {
+            let word = |at| image.number(at, 4).unwrap_or(0) as u32;
+            let next = word(call + 4);
+            // `mov xN, x0`, and `mov x29, x29`, which tells the Objective-C runtime that the
+            // caller is about to keep the object.
+            let is_move = next & 0xffff_ffe0 == 0xaa00_03e0 && next & 0x1f != 0;
+            let is_test = next & 0x7e00_001f == 0x3400_0000;
+            is_move || is_test || next == 0xaa1d_03fd
+        }
+        ArchKind::X86_64 => {
+            let bytes = image.slice(call);
+            if bytes.first() != Some(&0xe8) {
+                return false;
+            }
+            match bytes.get(5..8) {
+                Some(&[0x48 | 0x49, 0x89, to, ..]) => to >> 3 & 7 == 0,
+                Some(&[0x48, 0x85, 0xc0, ..] | &[0x84 | 0x85, 0xc0, ..]) => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// The decompiler and the edits it currently reflects.
@@ -60,6 +92,8 @@ struct Session {
     lifter: Option<Lifter>,
     names: BTreeMap<Address, String>,
     signatures: BTreeMap<Address, FuncSig>,
+    /// Methods whose arguments turned out to be of a certain class.
+    refined: BTreeMap<Address, FuncSig>,
     locals: BTreeMap<Address, LocalEdits>,
     headers: BTreeMap<String, String>,
     patches: Vec<(Address, Vec<u8>)>,
@@ -125,6 +159,7 @@ impl GhidraEngine {
 
     fn open(&mut self, path: &Path, external: Option<DebugInfo>) -> CoreResult<()> {
         let mut image = Image::load(path, &self.options)?;
+        let objc = objc::read(&mut image);
         let debug = external
             .or_else(|| debug::find(path, &image))
             .unwrap_or_default();
@@ -132,7 +167,7 @@ impl GhidraEngine {
         let mut backend = Backend::new(&name, &image, &[])?;
         let libraries = self.signatures.as_deref().map(signature::read_folder);
         let libraries = libraries.unwrap_or_default();
-        let mut loaded = Loaded::analyze(&mut image, debug, &mut backend, &libraries)?;
+        let mut loaded = Loaded::analyze(&mut image, debug, objc, &mut backend, &libraries)?;
         let session = loaded.session(BTreeMap::new(), TypeLibrary::default(), backend);
         loaded.image = image;
         self.path = path.to_path_buf();
@@ -145,13 +180,20 @@ impl Loaded {
     fn analyze(
         image: &mut Image,
         debug: DebugInfo,
+        mut objc: Metadata,
         backend: &mut Backend,
         libraries: &[Signatures],
     ) -> CoreResult<Self> {
         use crate::image::Seed;
         let mut library = standard_library(image.is_windows, image.data_model());
-        let has_catalog = image.is_windows && image.pointer_size() >= 4;
-        let catalog = has_catalog.then(|| Catalog::windows(image.info.arch, image.data_model()));
+        let model = image.data_model();
+        let catalog = if image.is_windows && image.pointer_size() >= 4 {
+            Some(Catalog::windows(image.info.arch, model))
+        } else if image.is_macho() && image.pointer_size() == 8 {
+            Some(Catalog::apple(model))
+        } else {
+            None
+        };
         if let Some(catalog) = catalog {
             let own: Vec<String> = library.types.keys().cloned().collect();
             for name in own {
@@ -172,6 +214,27 @@ impl Loaded {
             seed.origin = FunctionOrigin::DebugInfo;
             if function.size > 0 {
                 seed.size = Some(function.size);
+            }
+        }
+        if let Some(catalog) = catalog {
+            objc.describe(image, catalog, &mut library);
+        }
+        let methods = objc.methods.values().map(|m| (m.address, m.name()));
+        let stubs = objc.stubs.iter();
+        let stubs =
+            stubs.map(|(&at, (selector, class))| (at, objc::stub_name(selector, class.as_deref())));
+        let methods = methods.map(|(at, name)| (at, name, FunctionOrigin::SymbolTable));
+        let stubs = stubs.map(|(at, name)| (at, name, FunctionOrigin::ImportStub));
+        for (address, name, origin) in methods.chain(stubs) {
+            let seed = image.seeds.entry(address).or_insert(Seed {
+                name: None,
+                symbol: None,
+                size: None,
+                origin,
+            });
+            if seed.origin != FunctionOrigin::DebugInfo {
+                seed.name = Some(name);
+                seed.origin = origin;
             }
         }
         let go = golang::functions(image);
@@ -229,6 +292,33 @@ impl Loaded {
                 slots.insert(slot, n);
             }
         }
+        for (&slot, bound) in &image.bound {
+            if slots.contains_key(&slot)
+                || objc.fixed.contains(&slot)
+                || objc.texts.contains_key(&slot)
+                || objc.literals.contains_key(&slot)
+            {
+                continue;
+            }
+            let known = imports
+                .iter()
+                .position(|import| import.symbol.as_deref() == Some(&bound.symbol));
+            let n = known.unwrap_or_else(|| {
+                imports.push(ImportInfo {
+                    name: crate::demangle::readable(&bound.symbol, true),
+                    symbol: Some(bound.symbol.clone()),
+                    library: bound.library.clone(),
+                    slot: Some(slot),
+                    thunk: None,
+                    signature: None,
+                });
+                imports.len() - 1
+            });
+            slots.insert(slot, n);
+        }
+        scanned
+            .stubs
+            .retain(|stub, _| !objc.stubs.contains_key(stub));
         for (&stub, slot) in &scanned.stubs {
             if let Some(&n) = slots.get(slot) {
                 imports[n].thunk = imports[n].thunk.or(Some(stub));
@@ -279,6 +369,26 @@ impl Loaded {
         for (&address, function) in &debug.functions {
             if let Some(sig) = &function.sig {
                 signatures.insert(address, sig.clone());
+            }
+        }
+        for &address in objc.methods.keys() {
+            if let Some(sig) = objc.signature(address) {
+                let sig = || sig.clone();
+                signatures.entry(address).or_insert_with(sig);
+            }
+        }
+        if let Some(catalog) = catalog {
+            for (&address, (selector, class)) in &objc.stubs {
+                let receiver = class.clone().map(|class| Receiver {
+                    class,
+                    is_static: true,
+                });
+                let receiver = receiver.as_ref();
+                let mut sig = objc.message(&catalog, &mut library, receiver, selector, &|_| None);
+                if class.is_some() {
+                    sig.params.remove(0);
+                }
+                signatures.insert(address, sig);
             }
         }
         name_main(image, &mut functions, &imports, &slots, &scanned);
@@ -357,12 +467,71 @@ impl Loaded {
                 data_types.insert(address, CType::named("GUID"));
             }
         }
+        for (address, class) in objc.class_objects() {
+            let name = format!("{}{class}", objc::CLASS);
+            data.insert(
+                address,
+                DataSymbol {
+                    address,
+                    name,
+                    size: 5 * u64::from(word.pointer),
+                    ty: Some("struct objc_class".into()),
+                },
+            );
+            data_types.insert(address, CType::named("objc_class"));
+        }
+        for &address in objc.texts.keys() {
+            data.insert(
+                address,
+                DataSymbol {
+                    address,
+                    name: format!("cfstr_{address:x}"),
+                    size: 4 * u64::from(word.pointer),
+                    ty: Some("NSConstantString".into()),
+                },
+            );
+            data_types.insert(address, CType::named("NSConstantString"));
+        }
+        for (&address, (_, size)) in &objc.literals {
+            let name = format!("literal_{address:x}");
+            data.insert(
+                address,
+                DataSymbol {
+                    address,
+                    name,
+                    size: *size,
+                    ty: None,
+                },
+            );
+            let bytes = CType::Array(Box::new(CType::Unknown { size: 1 }), *size);
+            data_types.insert(address, bytes);
+        }
         fill_data_sizes(image, &mut data);
         let vtables = cplus::vtables(image, &data);
 
         let xrefs = XrefTable::new(std::mem::take(&mut scanned.xrefs));
         let referenced: BTreeSet<Address> = xrefs.iter().map(|x| x.to).collect();
         let strings = strings::find(image, &referenced);
+        // The Objective-C runtime takes hold of the object that a call just returned.
+        let keepers: HashSet<Address> = xrefs
+            .iter()
+            .filter(|xref| xref.kind == XrefKind::Call && image.info.arch == ArchKind::Aarch64)
+            .filter(|xref| {
+                let imported = slots.get(&xref.to).map(|&n| &imports[n].name);
+                let own = || functions.get(&xref.to).map(|f| &f.name);
+                let name = imported.or_else(own);
+                name.is_some_and(|name| name.ends_with("AutoreleasedReturnValue"))
+            })
+            .map(|xref| xref.from)
+            .collect();
+        let wanted = xrefs
+            .iter()
+            .filter(|xref| {
+                xref.kind == XrefKind::Call
+                    && (keeps_result(image, xref.from) || keepers.contains(&(xref.from + 4)))
+            })
+            .map(|xref| xref.to)
+            .collect();
         let call_graph = call_graph(&functions, &xrefs, &imports, &slots);
         add_hints(&mut functions, &xrefs, &strings, &imports, &slots);
 
@@ -387,6 +556,7 @@ impl Loaded {
             slots,
             data,
             data_types,
+            wanted,
             widths: scanned.widths,
             returns: scanned.returns,
             strings: Arc::new(strings),
@@ -395,6 +565,7 @@ impl Loaded {
             library,
             catalog,
             runtime,
+            objc: Arc::new(objc),
             debug,
             mangled,
             allocators,
@@ -411,7 +582,7 @@ impl Loaded {
         let mut types = self.library.clone();
         types.extend(self.debug.types.clone());
         types.extend(user_types.clone());
-        backend.set_types(types, self.runtime, self.catalog);
+        backend.set_types(types, self.runtime, self.catalog, self.objc.clone());
         let lifter = match scan::has_decoder(self.info.arch) {
             true => None,
             false => backend.lifter(&self.image).map(|(lifter, _)| lifter),
@@ -422,6 +593,7 @@ impl Loaded {
             lifter,
             names: BTreeMap::new(),
             signatures: BTreeMap::new(),
+            refined: BTreeMap::new(),
             locals: BTreeMap::new(),
             headers,
             patches: Vec::new(),
@@ -518,6 +690,7 @@ impl Session {
             .or_else(|| {
                 learned().filter(|_| loaded.mangled.contains_key(&address) || called().is_some())
             })
+            .or_else(|| self.refined.get(&address))
             .or_else(|| loaded.signatures.get(&address))
             .or_else(called)
             .or_else(learned)
@@ -540,7 +713,22 @@ impl Session {
         };
         let study = self
             .backend
-            .study(address, &leaves, given.is_mangled, &known)?;
+            .study(address, &leaves, given.is_mangled, &known, &|at| {
+                edited(&self.signatures, &self.refined, at)
+            })?;
+        let classes = self.backend.take_classes(address);
+        if !classes.is_empty()
+            && let Some(mut sig) = loaded.objc.signature(address).cloned()
+        {
+            for (n, ty) in classes {
+                if let Some(param) = sig.params.get_mut(n + 2)
+                    && param.ty == CType::named("id")
+                {
+                    param.ty = ty;
+                }
+            }
+            self.refined.insert(address, sig);
+        }
         if !given.is_mangled {
             return Ok(study);
         }
@@ -553,7 +741,8 @@ impl Session {
         // Now that the prototype is complete, its types explain more.
         let facts = self.facts(loaded, address, false);
         self.backend.declare_function(address, &facts)?;
-        self.backend.study(address, &leaves, false, &known)
+        self.backend
+            .study(address, &leaves, false, &known, &|_| None)
     }
 
     fn with_world(&self, loaded: &Loaded, library: &Arc<TypeLibrary>, run: impl FnOnce(&World)) {
@@ -564,9 +753,16 @@ impl Session {
             vtables: &loaded.vtables,
             has_result_register: loaded.info.arch == ArchKind::Aarch64,
             has_stdcall: loaded.info.format == BinaryFormat::Pe32,
+            word: match loaded.objc.is_empty() {
+                true => CType::Unknown {
+                    size: loaded.info.pointer_size.into(),
+                },
+                false => CType::named("id"),
+            },
             given: &|address| given(loaded, &self.signatures, address),
             outside: &|address| outside(loaded, address),
             name: &|address| self.name_of(loaded, address).map(ToString::to_string),
+            wanted: &loaded.wanted,
         });
     }
 
@@ -598,12 +794,21 @@ impl Session {
             self.learning = learning;
             return Ok(());
         }
+        // Programs only see how large the classes of the platform are, not what is in them.
+        if let Some(catalog) = loaded.catalog {
+            let found = &mut learning.found.types.types;
+            found.retain(|name, _| !catalog.has_class(name));
+        }
         self.learning = learning;
         // The decompiler cannot redefine a type.
         if learn::changed(&before, &self.learning.found.types) {
             self.backend = Backend::new(name, &loaded.image, &self.patches)?;
-            self.backend
-                .set_types((*library).clone(), loaded.runtime, loaded.catalog);
+            self.backend.set_types(
+                (*library).clone(),
+                loaded.runtime,
+                loaded.catalog,
+                loaded.objc.clone(),
+            );
         }
         self.backend.add_types(&self.learning.found.types)
     }
@@ -660,6 +865,7 @@ impl Session {
         FunctionFacts {
             name,
             sig: sig.cloned(),
+            is_message: loaded.objc.stubs.contains_key(&address),
             cleanup: match self.learning.callback(address) {
                 Some(callback) if callback.stdcall => Cleanup::Everything,
                 _ => cleanup(loaded, address, library),
@@ -685,7 +891,8 @@ impl Session {
             .collect();
         let through: Vec<Address> = mentioned
             .keys()
-            .filter(|to| !self.names.contains_key(to) && is_fixed_pointer(loaded, **to))
+            .filter(|to| !self.names.contains_key(to))
+            .filter(|to| is_fixed_pointer(loaded, **to) || loaded.objc.fixed.contains(to))
             .filter_map(|&to| loaded.image.pointer_at(to))
             .collect();
         for to in through {
@@ -699,7 +906,9 @@ impl Session {
             }
             if !loaded.image.is_code(to) {
                 let constant = !self.names.contains_key(&to)
-                    && (is_constant(loaded, to) || is_fixed_pointer(loaded, to));
+                    && (is_constant(loaded, to)
+                        || is_fixed_pointer(loaded, to)
+                        || loaded.objc.fixed.contains(&to));
                 let size = width(loaded, to).max(loaded.image.pointer_size() as u64);
                 let _ = self.backend.set_constant(to, size, constant);
                 if constant {
@@ -770,6 +979,7 @@ impl Session {
                     .or(sig)
                     .or_else(|| loaded.signatures.get(&to))
                     .cloned(),
+                is_message: false,
                 cleanup: cleanup(loaded, to, import.library.as_deref()),
                 locals: Vec::new(),
             };
@@ -882,6 +1092,17 @@ struct Around<'a> {
     loaded: &'a Loaded,
     by_name: &'a HashMap<String, Address>,
     signatures: &'a BTreeMap<Address, FuncSig>,
+    refined: &'a BTreeMap<Address, FuncSig>,
+}
+
+/// What is known about a method beyond what the program says about it.
+fn edited(
+    user: &BTreeMap<Address, FuncSig>,
+    refined: &BTreeMap<Address, FuncSig>,
+    address: Address,
+) -> Option<FuncSig> {
+    let found = user.get(&address).or_else(|| refined.get(&address));
+    found.cloned()
 }
 
 impl Surroundings for Around<'_> {
@@ -890,7 +1111,17 @@ impl Surroundings for Around<'_> {
     }
 
     fn text_at(&self, address: Address) -> Option<String> {
-        string_at(self.loaded, address).map(|s| s.text.clone())
+        let text = self.loaded.objc.texts.get(&address).cloned();
+        text.or_else(|| string_at(self.loaded, address).map(|s| s.text.clone()))
+    }
+
+    fn literal(&self, address: Address) -> Option<&str> {
+        let literals = &self.loaded.objc.literals;
+        literals.get(&address).map(|(text, _)| text.as_str())
+    }
+
+    fn edited(&self, address: Address) -> Option<FuncSig> {
+        edited(self.signatures, self.refined, address)
     }
 
     fn parameters(&self, address: Address) -> Vec<String> {
@@ -1458,6 +1689,7 @@ impl AnalysisEngine for GhidraEngine {
             backend,
             by_name,
             signatures,
+            refined,
             ..
         } = &mut *session;
         backend.decompile(
@@ -1468,6 +1700,7 @@ impl AnalysisEngine for GhidraEngine {
                 loaded: &loaded,
                 by_name,
                 signatures,
+                refined,
             },
         )
     }
@@ -1627,8 +1860,19 @@ impl AnalysisEngine for GhidraEngine {
 
     fn types(&self) -> CoreResult<TypeLibrary> {
         let session = self.session()?;
-        let mut types = session.learning.found.types.clone();
-        types.extend(self.loaded()?.debug.types.clone());
+        let loaded = self.loaded()?;
+        let mut types = TypeLibrary::default();
+        // Of the platform, only what the program was seen to use.
+        if let Some(known) = &session.known {
+            let used = session.platform.iter().map(String::as_str);
+            for name in used.chain(loaded.objc.classes()) {
+                if let Some(def) = known.types.get(name).filter(|def| !def.is_open()) {
+                    types.types.insert(name.to_string(), def.clone());
+                }
+            }
+        }
+        types.extend(session.learning.found.types.clone());
+        types.extend(loaded.debug.types.clone());
         types.extend(session.user_types.clone());
         Ok(types)
     }

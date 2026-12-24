@@ -633,3 +633,70 @@ fn types_of_the_platform_can_be_used_in_edits() {
         ],
     );
 }
+
+/// Messages, classes, literals and blocks, in programs without symbols.
+#[test]
+fn objective_c_programs_read_like_their_source() {
+    for name in ["notes-arm64", "notes-x86_64"] {
+        let engine = settled(name);
+        let functions = engine.functions().unwrap();
+        let code_of = |name: &str| {
+            let function = functions.iter().find(|f| f.name == name);
+            engine.decompile(function.unwrap().address).unwrap()
+        };
+        assert_contains(
+            &code_of("-[Note addLine:]"),
+            &[
+                "(Note *self, SEL _cmd, ",
+                "[line length]",
+                "self->_count = self->_count + 1;",
+                "lines = [self lines];",
+                "[lines addObject:uppercaseString];",
+            ],
+        );
+        assert_contains(
+            &code_of("-[Note speak]"),
+            &[
+                "NSString *-[Note speak](Note *self",
+                "[NSString stringWithFormat:@\"%@: %d\", title, self->_count]",
+            ],
+        );
+        assert_contains(
+            &code_of("-[Note save:error:]"),
+            &[
+                "BOOL -[Note save:error:]",
+                "NSError **error)",
+                "[lines componentsJoinedByString:@\"\\n\"]",
+                "atomically:YES encoding:NSUTF8StringEncoding error:error]",
+            ],
+        );
+        let main = code_of("main");
+        assert_contains(
+            &main,
+            &[
+                " = [Note noteWithTitle:@\"Groceries\"];",
+                "NSLog(@\"failed: %@\", string);",
+                " setFrame:rect];",
+                "Block_layout block;",
+            ],
+        );
+        // Counting references and keeping the stack is not part of the program.
+        for noise in [
+            "objc_retain",
+            "objc_release",
+            "func_0x",
+            "extraout",
+            "unaff_",
+        ] {
+            assert!(!main.contains(noise), "{noise} in {main}");
+        }
+        let list = caller_of(&engine, "arrayWithObjects:");
+        assert_contains(&list, &["id sub_", ":@\"one\", ", ", @\"three\", nil];"]);
+        let name = caller_of(&engine, "CFGetTypeID(");
+        assert_contains(&name, &["CFTypeRef cf;", "CFDictionaryGetValue("]);
+    }
+    let engine = settled("notes-arm64");
+    let list = caller_of(&engine, "arrayWithObjects:");
+    assert_contains(&list, &["@\"one\", @2, @\"three\", nil"]);
+    assert!(engine.types().unwrap().types.contains_key("Note"));
+}

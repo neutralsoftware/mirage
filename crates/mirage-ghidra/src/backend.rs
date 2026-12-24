@@ -4,6 +4,7 @@
 //! looked up and declared, so opening a program costs the same with and without debug information.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use ghidra_decompiler::address::{Address as GhidraAddress, Range};
 use ghidra_decompiler::architecture::{Architecture, ELEM_READONLY};
@@ -17,6 +18,7 @@ use ghidra_decompiler::op::{OpId, PcodeOp};
 use ghidra_decompiler::opcodes::OpCode;
 use ghidra_decompiler::oplist::LinkedNode;
 use ghidra_decompiler::options::{self, OptionDatabase};
+use ghidra_decompiler::pcodeinject::{CALLFIXUP_TYPE, decode_inject_in};
 use ghidra_decompiler::program::{Program, SymbolLoading};
 use ghidra_decompiler::types::{TypeFactory, TypeField, TypeId, TypeMetatype};
 use ghidra_decompiler::varnode::Varnode;
@@ -27,14 +29,19 @@ use mirage_core::{
     Decompilation, FuncSig, LocalVar, Param, TokenKind, TypeDef, TypeKind, TypeLibrary,
 };
 
-use crate::idioms;
+use crate::idioms::{self, Dialect};
 use crate::image::Image;
 use crate::lift::Lifter;
 use crate::markup::{self, Node};
 use crate::names;
+use crate::objc::Metadata;
 use crate::shapes::Study;
 use crate::study::{self, Known};
 use crate::sweep::Conventions;
+
+mod messages;
+
+use messages::{Callee, Sent};
 
 /// A variable at a fixed offset from the stack pointer on entry.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +70,8 @@ pub struct FunctionFacts {
     pub name: String,
     pub sig: Option<FuncSig>,
     pub cleanup: Cleanup,
+    /// Sends one particular message, so nobody passes the selector.
+    pub is_message: bool,
     pub locals: Vec<StackLocal>,
 }
 
@@ -84,6 +93,10 @@ pub trait Surroundings {
     /// Address of a printed function or global name.
     fn resolve(&self, name: &str) -> Option<Address>;
     fn text_at(&self, address: Address) -> Option<String>;
+    /// The object that the compiler put at an address, the way it is written.
+    fn literal(&self, address: Address) -> Option<&str>;
+    /// A prototype from the user.
+    fn edited(&self, address: Address) -> Option<FuncSig>;
     /// What the parameters of a function are called.
     fn parameters(&self, address: Address) -> Vec<String>;
 }
@@ -133,9 +146,20 @@ pub struct Backend {
     runtime: Runtime,
     /// Types of the platform, which are defined when something first mentions them.
     catalog: Option<Catalog>,
+    objc: Arc<Metadata>,
+    /// What each call in a function turned out to need, so that it is only worked out once.
+    sent: HashMap<Address, BTreeMap<Address, Sent>>,
+    /// Which class the arguments of a method have, going by where they are passed on to.
+    classes: HashMap<Address, Vec<(usize, CType)>>,
+    /// Functions that send messages.
+    senders: HashMap<Address, Callee>,
+    /// Replacements for calls that only count references.
+    fixups: HashMap<String, i32>,
+    arch_kind: ArchKind,
     /// Those that were, with the number of pointers that led there.
     described: BTreeMap<String, usize>,
     hops: usize,
+    is_windows: bool,
     /// The functions of the platform clean up their own arguments.
     has_stdcall: bool,
     /// Whether the type that is being lowered belongs to the platform.
@@ -259,8 +283,15 @@ impl Backend {
             types: TypeLibrary::default(),
             runtime: Runtime::default(),
             catalog: None,
+            objc: Arc::default(),
+            sent: HashMap::new(),
+            fixups: HashMap::new(),
+            senders: HashMap::new(),
+            classes: HashMap::new(),
+            arch_kind: image.info.arch,
             described: BTreeMap::new(),
             hops: 0,
+            is_windows: image.is_windows,
             has_stdcall: image.info.format == BinaryFormat::Pe32,
             in_platform: false,
             lowered: HashMap::new(),
@@ -370,10 +401,19 @@ impl Backend {
     }
 
     /// Replaces the known types. Call before anything is declared.
-    pub fn set_types(&mut self, types: TypeLibrary, runtime: Runtime, catalog: Option<Catalog>) {
+    pub fn set_types(
+        &mut self,
+        types: TypeLibrary,
+        runtime: Runtime,
+        catalog: Option<Catalog>,
+        objc: Arc<Metadata>,
+    ) {
+        self.objc = objc;
         self.types = types;
         self.runtime = runtime;
         self.catalog = catalog;
+        // Without it, messages show an argument too many.
+        let _ = guard(0, || self.learn_messages());
     }
 
     /// Names of the types that came from the catalog of the platform.
@@ -540,11 +580,17 @@ impl Backend {
             }
         };
         let previous = self.declared.get(&address).cloned().unwrap_or_default();
-        if previous.sig != facts.sig || previous.cleanup != facts.cleanup {
+        if !self.declared.contains_key(&address)
+            || previous.sig != facts.sig
+            || previous.cleanup != facts.cleanup
+        {
             self.set_signature(symbol, facts)?;
         }
         if previous.locals != facts.locals {
             self.set_debug_locals(address, symbol, &facts.locals)?;
+        }
+        if let Some(callee) = Callee::of(&facts.name) {
+            self.senders.insert(address, callee);
         }
         self.declared.insert(address, facts.clone());
         Ok(())
@@ -552,7 +598,10 @@ impl Backend {
 
     fn set_signature(&mut self, symbol: SymbolId, facts: &FunctionFacts) -> Result<()> {
         let pieces = match &facts.sig {
-            Some(sig) => Some(self.pieces(&facts.name, sig, None)?),
+            Some(sig) => {
+                let model = facts.is_message.then(|| messages::model(&facts.name));
+                Some(self.pieces(&facts.name, sig, model)?)
+            }
             None => None,
         };
         let noreturn = facts.sig.as_ref().is_some_and(|sig| sig.noreturn);
@@ -561,6 +610,7 @@ impl Backend {
             .as_ref()
             .is_some_and(|sig| sig.ret == CType::Unstated);
         let cleanup = facts.cleanup;
+        let fixup = self.fixup(&facts.name)?;
         self.arch().with_function(symbol, |fd, glb| match pieces {
             Some(pieces) => {
                 lock_prototype(fd, glb, &pieces)?;
@@ -571,11 +621,17 @@ impl Backend {
                     *fd.get_func_proto_mut() = proto;
                 }
                 fd.get_func_proto_mut().set_no_return(noreturn);
+                if let Some(fixup) = fixup {
+                    fd.get_func_proto_mut().set_inject_id(fixup);
+                }
                 Ok(())
             }
             None => {
                 unlock_prototype(fd, glb);
                 clean_up(fd, glb, cleanup);
+                if let Some(fixup) = fixup {
+                    fd.get_func_proto_mut().set_inject_id(fixup);
+                }
                 Ok(())
             }
         })
@@ -1046,6 +1102,9 @@ impl Backend {
             types.insert(name.clone(), self.lower(ty)?);
         }
         let facts = self.declared.get(&address).cloned().unwrap_or_default();
+        self.type_messages(address, symbol, 3, &|at| around.text_at(at), &|at| {
+            around.edited(at)
+        })?;
         self.type_variadic_calls(symbol, around)?;
         let (xml, places, original) = self.arch().with_function(symbol, |fd, glb| {
             if fd.has_no_code() {
@@ -1102,7 +1161,17 @@ impl Backend {
         names::improve(&mut out, &chosen.collect(), |callee| {
             around.parameters(callee)
         });
-        idioms::apply(&mut out, self.catalog.is_some());
+        let dialect = if !self.objc.is_empty() {
+            Dialect::ObjectiveC
+        } else if self.is_windows {
+            Dialect::Windows
+        } else {
+            Dialect::Plain
+        };
+        let is_class = |name: &str| {
+            self.objc.is_class(name) || self.catalog.is_some_and(|catalog| catalog.has_class(name))
+        };
+        idioms::apply(&mut out, dialect, &self.objc, &is_class);
         // The signature is the first thing in the listing.
         out.signature = signature_of(&out);
         Ok(out)
@@ -1116,6 +1185,7 @@ impl Backend {
         leaves: &[Address],
         is_open: bool,
         known: &Known,
+        edited: &dyn Fn(Address) -> Option<FuncSig>,
     ) -> CoreResult<Study> {
         guard(address, || {
             self.mark_tail_calls(address, leaves)?;
@@ -1129,6 +1199,7 @@ impl Backend {
                     Ok(())
                 })?;
             }
+            self.type_messages(address, symbol, 1, &|_| None, edited)?;
             let study = self.arch().with_function(symbol, |fd, glb| {
                 if fd.has_no_code() {
                     return Err(Error::Lowlevel("there is no code here".into()));
@@ -1170,9 +1241,10 @@ impl Backend {
             .declared
             .iter()
             .filter(|(_, facts)| {
-                facts.sig.as_ref().is_some_and(|sig| {
-                    sig.variadic && sig.params.last().is_some_and(|p| p.name == "format")
-                })
+                !facts.is_message
+                    && facts.sig.as_ref().is_some_and(|sig| {
+                        sig.variadic && sig.params.last().is_some_and(|p| p.name == "format")
+                    })
             })
             .map(|(&address, facts)| (address, facts.clone()))
             .collect();
@@ -1198,7 +1270,7 @@ impl Backend {
                 // Input 0 is the target of the call.
                 let slot = facts.sig.as_ref().map_or(0, |sig| sig.params.len()) as i32;
                 if let Some(text) = constant_input(fd, op, slot).and_then(|at| around.text_at(at)) {
-                    calls.push((fd.op(op).get_addr().clone(), entry.get_offset(), text));
+                    calls.push((fd.op(op).get_addr().get_offset(), entry.get_offset(), text));
                 }
             }
             glb.clear_analysis(fd);
@@ -1219,23 +1291,8 @@ impl Backend {
                 ty,
             }));
             sig.variadic = false;
-            let mut pieces = self.pieces(&facts.name, &sig, None)?;
-            pieces.first_var_arg_slot = fixed as i32;
-            self.arch().with_function(symbol, |fd, glb| {
-                let nothing = glb.types_mut()?.get_type_void()?;
-                let mut proto = FuncProto::default();
-                if let Some(model) = pieces.model {
-                    proto.set_internal(model, nothing, glb);
-                }
-                proto.set_pieces(&pieces, glb)?;
-                proto.set_dotdotdot(false);
-                if proto.get_model_extra_pop(glb) == ProtoModel::EXTRAPOP_UNKNOWN {
-                    proto.set_extra_pop(4);
-                }
-                fd.get_override()
-                    .insert_proto_override(&site, Box::new(proto));
-                Ok(())
-            })?;
+            let pieces = self.pieces(&facts.name, &sig, None)?;
+            self.override_prototype(symbol, site, pieces, Some(fixed))?;
         }
         Ok(())
     }
@@ -1527,6 +1584,9 @@ fn print(fd: &mut Funcdata, glb: &mut Architecture) -> Result<(String, Places)> 
     Ok((xml, places))
 }
 
+/// Remarks of the decompiler that say nothing about the program.
+const NOISE: [&str; 2] = ["Globals starting with", " replaced with injection: "];
+
 struct Reader<'a> {
     places: Places,
     around: &'a dyn Surroundings,
@@ -1560,12 +1620,20 @@ impl Reader<'_> {
             token.text.clone_from(&self.name);
         }
         self.drop_unused(&mut out);
-        // Says nothing about the program.
+        // What is left of `name_ptr` is the address of something in another library.
+        for token in out.lines.iter_mut().flat_map(|line| &mut line.tokens) {
+            if token.kind == TokenKind::Global
+                && let Some(name) = token.text.strip_suffix("_ptr")
+                && let Some(target) = self.around.resolve(name)
+                && token.target.is_none_or(|known| known == target)
+            {
+                token.text = format!("&{name}");
+                token.target = Some(target);
+            }
+        }
         out.lines.retain(|line| {
-            !line
-                .tokens
-                .iter()
-                .any(|t| t.text.contains("Globals starting with"))
+            let is_comment = line.tokens.iter().any(|t| t.kind == TokenKind::Comment);
+            !is_comment || !NOISE.iter().any(|noise| line.text().contains(noise))
         });
         let is_blank = |line: &CodeLine| line.tokens.iter().all(|t| t.text.trim().is_empty());
         while out.lines.first().is_some_and(is_blank) {
@@ -1713,6 +1781,7 @@ impl Reader<'_> {
                         let (_, digits) = node
                             .text
                             .split_once("str_")
+                            .or(node.text.split_once("literal_"))
                             .or(node.text.split_once("data_"))?;
                         Address::from_str_radix(digits, 16).ok()
                     };
@@ -1728,9 +1797,20 @@ impl Reader<'_> {
                 None => (node.text.clone(), None),
             },
         };
+        if kind == TokenKind::Global
+            && node.text.starts_with("literal_")
+            && let Some(literal) = target.and_then(|at| self.around.literal(at))
+        {
+            return CodeToken {
+                text: literal.to_string(),
+                kind: TokenKind::Text,
+                address: place,
+                target,
+            };
+        }
         // Text passed on without a type prints as the name of its symbol.
         if kind == TokenKind::Global
-            && node.text.starts_with("str_")
+            && (node.text.starts_with("str_") || node.text.starts_with("cfstr_"))
             && let Some(literal) = target.and_then(|at| self.around.text_at(at))
         {
             let mut text: String = literal
@@ -1744,8 +1824,9 @@ impl Reader<'_> {
             } else {
                 ""
             };
+            let at = if node.text.starts_with("cf") { "@" } else { "" };
             return CodeToken {
-                text: format!("\"{text}\"{dots}"),
+                text: format!("{at}\"{text}\"{dots}"),
                 kind: TokenKind::Text,
                 address: place,
                 target,

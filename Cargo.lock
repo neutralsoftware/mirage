@@ -1314,6 +1314,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
 
 [[package]]
+name = "demangler"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4b22d98b9378dada63d72af26cea244c4fe35059097ce64915f67e6e456a795"
+
+[[package]]
 name = "derive_more"
 version = "0.99.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3382,6 +3388,7 @@ name = "mirage-ghidra"
 version = "0.1.0"
 dependencies = [
  "cpp_demangle",
+ "demangler",
  "ghidra-decompiler",
  "gimli",
  "iced-x86",

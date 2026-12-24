@@ -3,6 +3,8 @@
 use mirage_core::DataModel;
 use mirage_core::cxx::{self, Declaration};
 
+use crate::swift;
+
 /// Turns a linker symbol into the name a programmer would recognise.
 ///
 /// `strip_underscore` removes the prefix that Mach-O and 32-bit Windows add to every C symbol.
@@ -11,6 +13,9 @@ pub fn readable(symbol: &str, strip_underscore: bool) -> String {
         Some(rest) if strip_underscore && !rest.is_empty() => rest,
         _ => symbol,
     };
+    if let Some(name) = swift::readable(base) {
+        return name;
+    }
     if let Ok(name) = rustc_demangle::try_demangle(base) {
         return format!("{name:#}");
     }

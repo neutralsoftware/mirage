@@ -92,7 +92,9 @@ pub fn scan(image: &mut Image, lifter: Option<(&Lifter, &Conventions)>) -> Scan 
             .seeds
             .range(..address)
             .next_back()
-            .is_some_and(|(start, seed)| seed.size.is_some_and(|size| address < start + size))
+            .is_some_and(|(start, seed)| {
+                image.lists_functions || seed.size.is_some_and(|size| address < start + size)
+            })
     };
     let labels = switch_labels(image, &tables);
     let taken = image

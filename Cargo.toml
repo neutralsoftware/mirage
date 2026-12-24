@@ -22,6 +22,7 @@ pdb2 = "0.11.0"
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 rustc-demangle = "0.1.28"
 cpp_demangle = "0.5.1"
+demangler = { version = "0.5.1", default-features = false, features = ["swift"] }
 msvc-demangler = "0.11.0"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 anyhow = "1.0.105"

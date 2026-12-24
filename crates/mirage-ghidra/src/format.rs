@@ -65,6 +65,7 @@ pub fn arguments(format: &str, is_scan: bool, model: DataModel) -> Option<Vec<CT
                 "L" => return None,
                 _ => CType::Float { size: 8 },
             },
+            '@' => CType::named("id"),
             'p' => CType::Void.pointer_to(),
             'n' => int(4, true).pointer_to(),
             '[' if is_scan => {

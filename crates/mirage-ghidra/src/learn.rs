@@ -59,10 +59,14 @@ pub struct World<'a> {
     pub has_result_register: bool,
     /// Whether functions of the platform remove their arguments from the stack.
     pub has_stdcall: bool,
+    /// What a function returns when nothing else is known.
+    pub word: CType,
     pub given: &'a dyn Fn(Address) -> Given,
     /// Prototypes of functions from elsewhere, and whether they clean up their own arguments.
     pub outside: &'a dyn Fn(Address) -> Option<Callback>,
     pub name: &'a dyn Fn(Address) -> Option<String>,
+    /// Functions whose callers visibly keep the result.
+    pub wanted: &'a HashSet<Address>,
 }
 
 impl World<'_> {
@@ -290,6 +294,27 @@ impl Learning {
         end == self.studies.len()
     }
 
+    /// Functions whose callers do something with the result.
+    fn used_results(&self) -> HashSet<Address> {
+        let mut out = HashSet::new();
+        for (_, study) in &self.studies {
+            let results = study.facts.iter().filter_map(|fact| match fact {
+                Fact::Result { callee, value } => Some((*value, *callee)),
+                _ => None,
+            });
+            let results: HashMap<u32, Address> = results.collect();
+            for fact in &study.facts {
+                let used = match *fact {
+                    Fact::Pass { value, .. } => value,
+                    Fact::Memory { at, value, .. } => value.unwrap_or(at),
+                    _ => continue,
+                };
+                out.extend(results.get(&used));
+            }
+        }
+        out
+    }
+
     /// Decides on types and prototypes, once everything is combined.
     pub fn finish(&mut self, world: &World) {
         self.is_done = true;
@@ -302,6 +327,8 @@ impl Learning {
         }
         self.found = found;
         self.signatures.clear();
+        let mut used = self.used_results();
+        used.extend(world.wanted);
         for (address, study) in &self.studies {
             let given = self.given(*address, world);
             let Some(found) = self.found.functions.get(address) else {
@@ -347,6 +374,10 @@ impl Learning {
                 && !matches!(ret, CType::Unknown { .. } | CType::Array(..))
             {
                 sig.ret = ret.clone();
+            }
+            // `return other(x);` looks like a call whose result nobody wants.
+            if sig.ret == CType::Unstated && study.ret.is_none() && used.contains(address) {
+                sig.ret = world.word.clone();
             }
             self.signatures.insert(*address, sig);
         }

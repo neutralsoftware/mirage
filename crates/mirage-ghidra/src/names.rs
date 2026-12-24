@@ -93,6 +93,7 @@ const RESULTS: &[(&str, &[&str])] = &[
 /// Names of types that say what an object is.
 const OBJECTS: &[(&str, &str)] = &[
     ("FILE", "file"),
+    ("Block_layout", "block"),
     ("DIR", "dir"),
     ("dirent", "entry"),
     ("stat_t", "info"),
@@ -152,6 +153,15 @@ const RESERVED: &[&str] = &[
     "word", "dword", "qword", "code",
 ];
 
+/// Types that have the name of a class and hold a number.
+const NUMBERS: [&str; 5] = [
+    "CGFloat",
+    "NSUInteger",
+    "NSInteger",
+    "CFIndex",
+    "NSTimeInterval",
+];
+
 /// `iVar3`, `auStack_40` and `param_1` say nothing. What the user or the compiler chose does.
 pub fn is_automatic(name: &str) -> bool {
     // The prefix has one letter for every part of the type.
@@ -159,6 +169,7 @@ pub fn is_automatic(name: &str) -> bool {
         text.starts_with(|c: char| c.is_ascii_lowercase())
             && text.chars().all(|c| c.is_ascii_alphabetic())
             && text.len() < 8
+            || text.len() == 1 && text.starts_with(|c: char| c.is_ascii_uppercase())
     };
     if let Some((prefix, number)) = name.split_once("Var") {
         return is_prefix(prefix) && !number.is_empty() && is_number(number);
@@ -193,7 +204,7 @@ fn from_type(ty: &str) -> Option<String> {
     let is_class = last.starts_with(|c: char| c.is_ascii_uppercase())
         && last.chars().any(|c| c.is_ascii_lowercase())
         && last.chars().all(|c| c.is_ascii_alphanumeric());
-    if !is_class || !(3..=24).contains(&last.len()) {
+    if NUMBERS.contains(&last) || !is_class || !(3..=24).contains(&last.len()) {
         return None;
     }
     // Interfaces: `IShellLinkW` is a shell link.
@@ -204,16 +215,71 @@ fn from_type(ty: &str) -> Option<String> {
         true => last[1..].trim_end_matches(['W', 'A']),
         false => last,
     };
+    // Classes begin with the initials of who made them, and some say more than anyone needs.
+    let capitals = last.chars().take_while(char::is_ascii_uppercase).count();
+    let last = &last[capitals.saturating_sub(1)..];
+    let last = last.strip_suffix("Ref").unwrap_or(last);
+    let last = last.strip_prefix("Mutable").unwrap_or(last);
+    if last == "Type" {
+        return Some("object".into());
+    }
     let mut chars = last.chars();
     let first = chars.next()?.to_ascii_lowercase();
     Some(std::iter::once(first).chain(chars).collect())
+}
+
+/// What a message answers with: `componentsJoinedByString:` makes components.
+fn from_selector(selector: &str) -> Option<&str> {
+    const LINKS: [&str; 14] = [
+        "With",
+        "By",
+        "From",
+        "For",
+        "Joined",
+        "At",
+        "In",
+        "Of",
+        "Using",
+        "To",
+        "And",
+        "On",
+        "Matching",
+        "Containing",
+    ];
+    const VAGUE: [&str; 14] = [
+        "init",
+        "object",
+        "value",
+        "copy",
+        "mutableCopy",
+        "new",
+        "alloc",
+        "is",
+        "array",
+        "string",
+        "dictionary",
+        "data",
+        "shared",
+        "default",
+    ];
+    let name = selector.split(':').next()?;
+    let is_end = |at: usize| {
+        let rest = &name[at..];
+        LINKS.iter().any(|link| {
+            let after = rest.strip_prefix(link);
+            after.is_some_and(|after| after.is_empty() || after.starts_with(char::is_uppercase))
+        })
+    };
+    let end = (1..name.len()).find(|&at| name.is_char_boundary(at) && is_end(at));
+    let name = &name[..end.unwrap_or(name.len())];
+    (!VAGUE.contains(&name) && is_telling(name)).then_some(name)
 }
 
 fn is_telling(name: &str) -> bool {
     let is_plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && name.starts_with(|c: char| c.is_ascii_alphabetic());
     let is_made_up = [
-        "field_", "param_", "method_", "arg_", "_pad", "vtable", "this", "result",
+        "field_", "param_", "method_", "arg_", "_pad", "vtable", "this", "result", "self",
     ];
     is_plain
         && (2..=24).contains(&name.len())
@@ -223,6 +289,8 @@ fn is_telling(name: &str) -> bool {
 struct Hints {
     /// Suggested names, best first, by current name.
     found: HashMap<String, Vec<(u8, String)>>,
+    /// What messages answer with, by variable.
+    answers: HashMap<String, HashSet<String>>,
 }
 
 impl Hints {
@@ -240,6 +308,7 @@ fn is_variable(token: &CodeToken) -> bool {
 fn read(tokens: &[&CodeToken], parameters: impl Fn(Address) -> Vec<String>) -> Hints {
     let mut hints = Hints {
         found: HashMap::new(),
+        answers: HashMap::new(),
     };
     let text = |n: usize| tokens.get(n).map_or("", |t| t.text.trim());
     let mut zeroed: HashSet<&str> = HashSet::new();
@@ -278,6 +347,19 @@ fn read(tokens: &[&CodeToken], parameters: impl Fn(Address) -> Vec<String>) -> H
                 if let Some((result, _)) = known {
                     hints.add(name, 5, *result);
                 }
+                let selector = crate::objc::stub(text(at))
+                    .map(|(selector, _)| selector)
+                    .or_else(|| {
+                        // `objc_msgSend(lines, "count")`
+                        let end = tokens.len().min(at + 24);
+                        let mut rest = (at..end).filter(|_| text(at) == "objc_msgSend");
+                        let first = rest.find(|&n| tokens[n].kind == TokenKind::Text)?;
+                        Some(text(first).trim_matches('"'))
+                    });
+                if let Some(result) = selector.and_then(from_selector) {
+                    let answers = hints.answers.entry(name.to_string()).or_default();
+                    answers.insert(result.to_string());
+                }
             }
             // `size = list->size;`
             let arrow = (at..tokens.len().min(at + 12)).take_while(|&n| text(n) != ";");
@@ -309,6 +391,16 @@ fn read(tokens: &[&CodeToken], parameters: impl Fn(Address) -> Vec<String>) -> H
             arguments(tokens, n + 2, &names, &mut hints);
         }
     }
+    for (name, answers) in std::mem::take(&mut hints.answers) {
+        // Registers are used for one thing after the other.
+        if answers.len() == 1 {
+            hints
+                .found
+                .entry(name)
+                .or_default()
+                .extend(answers.into_iter().map(|answer| (4, answer)));
+        }
+    }
     for name in counted {
         if zeroed.contains(name) {
             let weight = if indexes.contains(name) { 6 } else { 3 };
@@ -331,6 +423,10 @@ fn arguments(tokens: &[&CodeToken], mut at: usize, names: &[String], hints: &mut
                 .iter()
                 .filter(|t| !t.text.trim().is_empty())
                 .collect();
+            let argument = match argument[..] {
+                [and, ref place @ ..] if and.text.trim() == "&" => place,
+                ref all => all,
+            };
             if let [only] = argument[..]
                 && is_variable(only)
                 && let Some(name) = names.get(index).filter(|name| is_telling(name))

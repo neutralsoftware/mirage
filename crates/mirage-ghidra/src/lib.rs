@@ -20,6 +20,7 @@ mod lift;
 mod link;
 mod markup;
 mod names;
+mod objc;
 mod pdb;
 mod processor;
 mod prologue;
@@ -29,5 +30,6 @@ mod signature;
 mod strings;
 mod study;
 mod sweep;
+mod swift;
 
 pub use engine::GhidraEngine;

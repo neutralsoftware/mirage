@@ -2,6 +2,10 @@
 
 use mirage_core::{CodeToken, Decompilation, TokenKind};
 
+use crate::objc::Metadata;
+
+mod objective_c;
+
 /// Positions of tokens that are more than space, from `start` on.
 fn solid(tokens: &[CodeToken], start: usize) -> impl Iterator<Item = usize> {
     let later = tokens.iter().enumerate().skip(start);
@@ -88,9 +92,26 @@ fn windows(tokens: &mut Vec<CodeToken>) {
     }
 }
 
-pub fn apply(out: &mut Decompilation, is_windows: bool) {
+/// Which way of writing things a program follows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dialect {
+    #[default]
+    Plain,
+    Windows,
+    ObjectiveC,
+}
+
+pub fn apply(
+    out: &mut Decompilation,
+    dialect: Dialect,
+    objc: &Metadata,
+    is_class: &dyn Fn(&str) -> bool,
+) {
+    if dialect == Dialect::ObjectiveC {
+        objective_c::apply(out, objc, is_class);
+    }
     for line in &mut out.lines {
-        if is_windows {
+        if dialect == Dialect::Windows {
             windows(&mut line.tokens);
         }
     }

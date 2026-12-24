@@ -1,11 +1,11 @@
 #!/bin/sh
-# Rebuilds the binaries in this folder. Needs zig, clang-cl and MinGW-w64.
+# Rebuilds the binaries in this folder. Needs zig, clang-cl, MinGW-w64 and Xcode.
 # Debug information records paths, so everything happens in a neutral place.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 work=/tmp/mirage-fixtures
 mkdir -p "$work"
-cp "$here"/*.c "$here"/*.cpp "$here"/*.h "$work"
+cp "$here"/*.c "$here"/*.m "$here"/*.cpp "$here"/*.h "$work"
 cd "$work"
 export ZIG_GLOBAL_CACHE_DIR="$work/zig"
 zig cc -target x86_64-linux-gnu.2.28 -O1 -g -fno-sanitize=all -o shop.elf shop.c
@@ -50,6 +50,16 @@ x86_64-w64-mingw32-gcc -O2 -s -o words.exe words.c
 x86_64-w64-mingw32-gcc -O2 -s -municode -mwindows -o desk64.exe desk.c -lole32 -luuid
 i686-w64-mingw32-gcc -O2 -s -municode -mwindows -o desk32.exe desk.c -lole32 -luuid
 zig c++ -target x86_64-linux-gnu.2.28 -O1 -g0 -fno-sanitize=all -c -o figures.o figures.cpp
+# Objective-C needs the SDK of the Mac this runs on.
+while read -r arch version; do
+    clang -arch "$arch" "-mmacosx-version-min=$version" -O2 -fobjc-arc -framework Foundation \
+        -framework CoreGraphics -Wl,-x -o "notes-$arch" notes.m
+    strip "notes-$arch"
+done <<'TARGETS'
+arm64 14.0
+x86_64 10.14
+TARGETS
+cp notes-arm64 notes-x86_64 "$here"
 cp words* desk*.exe figures.o "$here"
 cp shop-*.elf uses-stack.elf libstack-*.a "$here"
 cp shop.elf shop-stripped-arm64.elf shop-stripped.exe scene.exe scene.pdb "$here"
