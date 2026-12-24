@@ -392,6 +392,13 @@ impl Loaded {
             }
         }
         name_main(image, &mut functions, &imports, &slots, &scanned);
+        if let Some((address, name)) = win_main(image, &functions, &imports, &scanned.xrefs) {
+            let function = functions.get_mut(&address).expect("it was found there");
+            function.name = name.into();
+            if let Some(catalog) = catalog {
+                signatures.insert(address, win_main_signature(name, catalog, &mut library));
+            }
+        }
         for address in name_printf(image, &mut functions, &imports, &slots, &scanned.xrefs) {
             if let Some(sig) = find_prototype(&library, "printf") {
                 signatures.insert(address, sig.clone());
@@ -1385,6 +1392,89 @@ fn name_main(
         if function.is_auto_named() {
             function.name = "main".into();
         }
+    }
+}
+
+/// Where a Windows program with windows begins. The runtime calls it with the address of the
+/// program itself and a zero, which it passes to nothing else.
+fn win_main(
+    image: &Image,
+    functions: &BTreeMap<Address, FunctionInfo>,
+    imports: &[ImportInfo],
+    xrefs: &[Xref],
+) -> Option<(Address, &'static str)> {
+    const REACH: u64 = 0x28;
+    if !image.is_windows || functions.values().any(|f| f.name.ends_with("WinMain")) {
+        return None;
+    }
+    let base = image.info.image_base;
+    let word = image.pointer_size() as usize;
+    let holds_base = |at: Address| {
+        let bytes = image.slice(at).get(..word);
+        bytes.is_some_and(|bytes| bytes == &base.to_le_bytes()[..word])
+    };
+    let is_base = |x: &&Xref| match x.kind {
+        XrefKind::Address => x.to == base,
+        XrefKind::Read => holds_base(x.to),
+        _ => false,
+    };
+    let taken: Vec<Address> = xrefs.iter().filter(is_base).map(|x| x.from).collect();
+    let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+    let is_start = |x: &&Xref| {
+        let is_call = matches!(x.kind, XrefKind::Call | XrefKind::Jump);
+        if !is_call
+            || !functions
+                .get(&x.to)
+                .is_some_and(FunctionInfo::is_auto_named)
+        {
+            return false;
+        }
+        let start = x.from.saturating_sub(REACH);
+        let before = image.slice(start);
+        let before = &before[..before.len().min((x.from - start) as usize)];
+        let pushed = [&[0x68], &base.to_le_bytes()[..4]].concat();
+        let stored = [&[0xc7, 0x04, 0x24], &base.to_le_bytes()[..4]].concat();
+        let takes_base = taken.iter().any(|at| (start..x.from).contains(at))
+            || (word == 4 && (has(before, &pushed) || has(before, &stored)));
+        let zeros: &[&[u8]] = match word {
+            4 => &[&[0x6a, 0], &[0xc7, 0x44, 0x24, 4, 0, 0, 0, 0]],
+            _ => &[&[0x31, 0xd2], &[0x33, 0xd2]],
+        };
+        takes_base && zeros.iter().any(|zero| has(before, zero))
+    };
+    let found = xrefs.iter().find(is_start)?.to;
+    const WIDE: [&str; 4] = [
+        "_get_wide_winmain_command_line",
+        "GetCommandLineW",
+        "_wcmdln",
+        "__p__wcmdln",
+    ];
+    let is_wide = imports.iter().any(|i| WIDE.contains(&i.name.as_str()));
+    Some((found, if is_wide { "wWinMain" } else { "WinMain" }))
+}
+
+fn win_main_signature(name: &str, catalog: Catalog, library: &mut TypeLibrary) -> FuncSig {
+    let line = if name == "wWinMain" {
+        "LPWSTR"
+    } else {
+        "LPSTR"
+    };
+    let params = [
+        ("hInstance", "HINSTANCE"),
+        ("hPrevInstance", "HINSTANCE"),
+        ("lpCmdLine", line),
+        ("nShowCmd", "SHOW_WINDOW_CMD"),
+    ];
+    let params = params.map(|(name, ty)| {
+        catalog.define(ty, library);
+        Param {
+            name: name.into(),
+            ty: CType::named(ty),
+        }
+    });
+    FuncSig {
+        params: params.to_vec(),
+        ..main_signature()
     }
 }
 

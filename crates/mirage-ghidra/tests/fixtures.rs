@@ -598,10 +598,16 @@ fn windows_programs_read_like_their_source() {
                 "(*shellLink->lpVtbl->Release)(shellLink);",
             ],
         );
-        let main = caller_of(&engine, "RegisterClassExW(");
+        let functions = engine.functions().unwrap();
+        let main = functions.iter().find(|f| f.name == "wWinMain").unwrap();
+        let main = engine.decompile(main.address).unwrap();
         assert_contains(
             &main,
             &[
+                "int wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, SHOW_WINDOW_CMD nShowCmd)",
+                "NULL, NULL, hInstance, NULL);",
+                "ShowWindow(",
+                ", nShowCmd);",
                 "wndClass.style = CS_HREDRAW|CS_VREDRAW;",
                 "wndClass.lpfnWndProc = sub_",
                 "GetMessageW(&msg, NULL, 0, 0)",
