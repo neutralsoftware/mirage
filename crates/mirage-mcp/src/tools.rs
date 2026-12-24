@@ -147,6 +147,23 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "search",
+            "description": "Look for many things in the whole program at once: names, strings, types, comments, bytes, assembly and decompiled C. Prefer this to reading functions one by one. Searching assembly and C reads every function; if the reply has a continue_at, ask again with it to go on.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terms": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "maxItems": 200, "description": "What to look for. Each is looked for on its own." },
+                    "in": { "type": "array", "items": { "type": "string", "enum": ["names", "strings", "types", "comments", "bytes", "assembly", "code"] }, "minItems": 1, "description": "Where to look. Names, strings, types, comments and code if left out." },
+                    "how": { "type": "string", "enum": ["text", "word", "regex"], "default": "text" },
+                    "case_sensitive": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "Hits to return. The counts are always complete for what was read." },
+                    "continue_at": { "description": "Address from the previous reply, to go on with assembly and C." }
+                },
+                "required": ["terms"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "get_xrefs",
             "description": "List what refers to an address (code, data or string) and what the function there refers to.",
             "inputSchema": {

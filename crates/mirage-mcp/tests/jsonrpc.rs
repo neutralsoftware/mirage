@@ -204,6 +204,7 @@ fn initialize_ping_and_list_tools() {
         "propose_comment",
         "propose_type",
         "find_bytes",
+        "search",
         "propose_patch",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
@@ -623,4 +624,31 @@ fn an_agent_can_work_through_a_stripped_program() {
     assert_eq!(after["variables"][1]["name"], "price");
     let types = call_tool(&server, 13, "list_types", json!({ "filter": "item" }));
     assert_eq!(types["types"][0]["name"], "Item");
+}
+
+#[test]
+fn many_things_are_searched_in_one_request() {
+    let (server, _db) = make_mock_server();
+    let terms = json!(["log_varargs", "mov", "nowhere"]);
+    let found = call_tool(
+        &server,
+        1,
+        "search",
+        json!({ "terms": terms, "in": ["names", "assembly"] }),
+    );
+    let count = |term: &str| found["found_per_term"][term].as_u64().unwrap();
+    assert!(count("log_varargs") >= 1, "{found:#}");
+    assert!(count("mov") >= 1, "{found:#}");
+    assert_eq!(count("nowhere"), 0);
+    assert_eq!(found["is_complete"], true);
+    assert_eq!(found["continue_at"], Value::Null);
+
+    let few = call_tool(
+        &server,
+        2,
+        "search",
+        json!({ "terms": terms, "in": ["assembly"], "limit": 1 }),
+    );
+    assert_eq!(few["found"].as_array().unwrap().len(), 1);
+    assert_eq!(few["is_complete"], false);
 }

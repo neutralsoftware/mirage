@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use mirage_core::search::{Found, How, Index, Query, Scope, Searcher};
 use mirage_core::{
     AnalysisEngine, EditKind, EditSource, FlowGraph, NewEdit, Pattern, ProjectAnnotations,
     ProjectDb, RecoveredType, TextGraph, Xref, analyze_function_heuristics, call_tree, hex,
@@ -145,6 +146,7 @@ impl McpServer {
             "get_binary_info" => self.tool_binary_info(),
             "read_bytes" => self.tool_read_bytes(&args),
             "find_bytes" => self.tool_find_bytes(&args),
+            "search" => self.tool_search(&args),
             "get_xrefs" => self.tool_xrefs(&args),
             "list_strings" => self.tool_strings(&args),
             "list_imports" => self.tool_imports(&args),
@@ -263,6 +265,89 @@ impl McpServer {
         });
         let rows: Vec<Value> = rows.collect();
         Ok(json!({ "count": rows.len(), "is_complete": rows.len() < limit, "found": rows }))
+    }
+
+    fn tool_search(&self, args: &Value) -> ToolResult {
+        let invalid = |message: String| (INVALID_PARAMS, message);
+        let list = |key: &str| {
+            let items = args.get(key).and_then(Value::as_array);
+            items.cloned().unwrap_or_default()
+        };
+        let terms = list("terms");
+        let terms: Vec<&str> = terms.iter().filter_map(Value::as_str).collect();
+        let terms = Query::terms(&terms.join("\n"));
+        if terms.is_empty() || terms.len() > 200 {
+            return Err(invalid("terms takes 1 to 200 texts".into()));
+        }
+        let scopes = match list("in") {
+            some if !some.is_empty() => serde_json::from_value(Value::Array(some))
+                .map_err(|err| invalid(format!("in: {err}")))?,
+            _ => {
+                let fast = Scope::ALL.into_iter();
+                fast.filter(|s| !matches!(s, Scope::Bytes | Scope::Assembly))
+                    .collect()
+            }
+        };
+        let how = match args.get("how") {
+            Some(how) => {
+                serde_json::from_value(how.clone()).map_err(|err| invalid(format!("how: {err}")))?
+            }
+            None => How::Text,
+        };
+        let query = Query {
+            terms,
+            scopes,
+            how,
+            is_case_sensitive: args["case_sensitive"].as_bool().unwrap_or(false),
+        };
+        let from = match args.get("continue_at") {
+            Some(from) => Some(parse_address(from).map_err(invalid)?),
+            None => None,
+        };
+        let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
+        let searcher = Searcher::new(&query).map_err(invalid)?;
+
+        let start = Instant::now();
+        let engine = self.engine.as_ref();
+        let hash = self.require_binary_hash()?;
+        let annotations = self.lock_db().annotations(&hash).map_err(internal)?;
+        let mut index = Index::new(engine, &annotations).map_err(internal)?;
+        let mut found = Found::default();
+        if from.is_none() {
+            let program = searcher.program(engine, &annotations, &index);
+            found.extend(program.map_err(internal)?);
+        }
+        let mut rest = Vec::new();
+        if searcher.is_slow() {
+            rest = index.functions().collect();
+            rest.retain(|&function| from.is_none_or(|from| function >= from));
+        }
+        let mut read = 0;
+        while read < rest.len() && start.elapsed() < PATIENCE && found.hits.len() < limit {
+            found.extend(searcher.function(engine, &mut index, rest[read]));
+            read += 1;
+        }
+        let counts = query.terms.iter().enumerate();
+        let counts = counts.map(|(n, term)| (term.clone(), json!(found.count(Some(n), None))));
+        let counts: serde_json::Map<String, Value> = counts.collect();
+        let rows = found.hits.iter().take(limit).map(|hit| {
+            json!({
+                "term": query.terms[hit.term],
+                "in": hit.scope,
+                "address_hex": (hit.scope != Scope::Types).then(|| format!("{:#x}", hit.address)),
+                "place": hit.place,
+                "text": hit.text.trim(),
+            })
+        });
+        let rows: Vec<Value> = rows.collect();
+        let total = found.count(None, None);
+        Ok(json!({
+            "count": total,
+            "is_complete": rows.len() == total && read == rest.len(),
+            "continue_at": rest.get(read).map(|at| format!("{at:#x}")),
+            "found_per_term": counts,
+            "found": rows,
+        }))
     }
 
     fn require_binary_hash(&self) -> Result<String, (i64, String)> {
