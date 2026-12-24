@@ -217,10 +217,10 @@ impl Project {
     pub fn start(&self) -> Option<Address> {
         let functions = &self.program.functions;
         let named = |name: &str| functions.iter().find(|f| f.name == name).map(|f| f.address);
-        named("main")
-            .or_else(|| named("main.main"))
-            .or_else(|| named("WinMain"))
-            .or_else(|| named("wWinMain"))
+        // Programs with windows have a `main` that belongs to the runtime.
+        let all = ["wWinMain", "WinMain", "main", "main.main"];
+        all.into_iter()
+            .find_map(named)
             .or_else(|| {
                 self.program
                     .info

@@ -229,7 +229,7 @@ impl Workspace {
         let decode = Box::new(move |address, count| worker.decode(address, count));
         let code = ProgramCode::new(&project.program.info, &project.program.functions, decode);
         let first_stop = match self.debug.breakpoints.is_empty() {
-            true => project.find("main").or(project.program.info.entry_point),
+            true => project.start(),
             false => None,
         };
         let session = Session::start(
