@@ -15,6 +15,7 @@ mod inspector;
 mod overview;
 mod palette;
 mod patch;
+mod picker;
 mod processor;
 #[cfg(debug_assertions)]
 mod script;
@@ -216,6 +217,8 @@ pub struct Workspace {
     graph_shown: Option<(Address, usize)>,
     calls: calls::Calls,
     find: find::Find,
+    picker: Option<picker::Picker>,
+    models: picker::Models,
 
     palette: Option<Palette>,
     dialog: Option<Dialog>,
@@ -281,6 +284,8 @@ impl Workspace {
             graph_shown: None,
             calls: calls::Calls::default(),
             find: find::Find::default(),
+            picker: None,
+            models: Default::default(),
             palette: None,
             dialog: None,
             menu: None,
@@ -1260,6 +1265,7 @@ impl Workspace {
                 }
             }
             Command::Ask => self.toggle_chat(cx),
+            Command::PickModel => self.pick_model(cx),
             Command::DebugRun
             | Command::DebugAttach
             | Command::DebugConnect
@@ -1351,7 +1357,7 @@ impl Workspace {
             }
             Command::Settings => {
                 self.dialog = Some(Dialog::Settings { index: 0 });
-                self.check_providers(cx);
+                self.check_provider(self.settings.provider, cx);
             }
             Command::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Command::Guide => self.dialog = Some(Dialog::Guide),
@@ -1488,6 +1494,9 @@ impl Workspace {
         }
         if self.dialog.is_some() {
             return self.dialog_key(event, cx);
+        }
+        if self.picker.is_some() {
+            return self.picker_key(event, cx);
         }
         if self.palette.is_some() {
             return self.palette_key(event, cx);
@@ -1834,6 +1843,7 @@ impl Render for Workspace {
             })
             .children(self.render_menu(window, cx))
             .children(self.render_palette(cx))
+            .children(self.render_model_dialog(cx))
             .children(self.render_dialog(window, cx))
             .children(self.render_opening())
     }

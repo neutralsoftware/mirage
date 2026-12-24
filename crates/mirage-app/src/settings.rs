@@ -13,6 +13,8 @@ pub struct Settings {
     /// Index into `Provider::ALL`.
     pub provider: usize,
     pub models: [String; 3],
+    /// How long the models think. Empty leaves it to them.
+    pub efforts: [String; 3],
     pub appearance: crate::theme::Appearance,
     /// Font size of code, in pixels.
     pub code_size: f32,
@@ -27,6 +29,7 @@ impl Default for Settings {
             vim: true,
             provider: 0,
             models: Default::default(),
+            efforts: Default::default(),
             appearance: Default::default(),
             code_size: 12.,
             show_bytes: false,
@@ -63,5 +66,9 @@ impl Settings {
 
     pub fn model(&self) -> &str {
         self.models[self.provider].trim()
+    }
+
+    pub fn effort(&self) -> &str {
+        self.efforts[self.provider].trim()
     }
 }

@@ -27,7 +27,6 @@ pub enum Prompt {
     Signature(Address),
     Comment(Address),
     Declare,
-    Model,
     /// The arguments of the program.
     Run,
     /// The number of a process.
@@ -135,7 +134,7 @@ impl Workspace {
                 "up" | "k" => *index = (*index + SETTINGS - 1) % SETTINGS,
                 "left" | "right" | "enter" | "space" | "h" | "l" => {
                     let row = *index;
-                    self.change_setting(row, if matches!(key, "left" | "h") { -1 } else { 1 });
+                    self.change_setting(row, if matches!(key, "left" | "h") { -1 } else { 1 }, cx);
                 }
                 _ => {}
             },
@@ -145,7 +144,7 @@ impl Workspace {
         }
     }
 
-    fn change_setting(&mut self, row: usize, by: isize) {
+    fn change_setting(&mut self, row: usize, by: isize, cx: &mut Context<Self>) {
         let turn = |at: usize, count: usize| (at as isize + by).rem_euclid(count as isize) as usize;
         let settings = &mut self.settings;
         match row {
@@ -162,10 +161,7 @@ impl Workspace {
             3 => settings.show_bytes ^= true,
             4 => settings.vim ^= true,
             5 => settings.provider = turn(settings.provider, Provider::ALL.len()),
-            _ => {
-                let model = settings.models[settings.provider].clone();
-                return self.ask_for(Prompt::Model, model);
-            }
+            _ => return self.pick_model(cx),
         }
         self.save_settings();
     }
@@ -196,12 +192,6 @@ impl Workspace {
                     }
                     None => refuse(self, "There is no such address or name"),
                 };
-            }
-            Prompt::Model => {
-                self.settings.models[self.settings.provider] = value;
-                self.save_settings();
-                self.dialog = Some(Dialog::Settings { index: 6 });
-                return;
             }
             Prompt::Run => {
                 self.dialog = None;
@@ -377,7 +367,6 @@ impl Workspace {
                 .map(|p| p.label(address))
                 .unwrap_or_default()
         };
-        let provider = self.settings.provider().name();
         let (title, hint, placeholder) = match prompt {
             Prompt::Goto => ("Go to".to_string(), String::new(), "main, 0x401000"),
             Prompt::Rename(address) => (
@@ -460,11 +449,6 @@ impl Workspace {
                         .into(),
                 },
                 "90 90",
-            ),
-            Prompt::Model => (
-                format!("Model for {provider}"),
-                "Leave empty for the default.".into(),
-                "model name",
             ),
         };
         div()
@@ -624,7 +608,6 @@ impl Workspace {
     fn render_settings(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.settings;
         let on = |value: bool| if value { "On" } else { "Off" }.to_string();
-        let model = &s.models[s.provider];
         let rows: [(&str, &str, String); SETTINGS] = [
             (
                 "Appearance",
@@ -653,15 +636,7 @@ impl Workspace {
                 },
                 s.provider().name().into(),
             ),
-            (
-                "Model",
-                "",
-                if model.is_empty() {
-                    "Default".into()
-                } else {
-                    model.clone()
-                },
-            ),
+            ("AI model", "And how long it thinks", self.model_label()),
         ];
         div()
             .p_3()
@@ -680,7 +655,7 @@ impl Workspace {
                                 .child(text)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.dialog = Some(Dialog::Settings { index: n });
-                                    this.change_setting(n, by);
+                                    this.change_setting(n, by, cx);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }))
@@ -707,7 +682,7 @@ impl Workspace {
                             .child(arrow("more", "→", 1))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.dialog = Some(Dialog::Settings { index: n });
-                                this.change_setting(n, 1);
+                                this.change_setting(n, 1, cx);
                                 cx.notify();
                             }))
                     }),

@@ -289,7 +289,7 @@ impl Workspace {
             })
     }
 
-    pub(super) fn render_status(&self, _: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(project) = &self.project else {
             return div().into_any_element();
         };
@@ -367,7 +367,16 @@ impl Workspace {
                 project.program.functions.len()
             )))
             .child(part(format!("{} edits", project.program.edits.log_len)))
-            .child(part(self.settings.provider().name().into()))
+            .child(
+                part(match self.model_label().as_str() {
+                    "Default" => self.settings.provider().name().into(),
+                    model => model.into(),
+                })
+                .id("status-model")
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme::text_primary()))
+                .on_click(cx.listener(|this, _, _, cx| this.run(Command::PickModel, cx))),
+            )
             .into_any_element()
     }
 

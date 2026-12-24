@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::text::{caption, key_cap};
-use super::{Layout, Pane, Side, View, Workspace};
-use crate::agent::{self, Event, Provider, Request, Run, Status};
+use super::{Layout, Pane, Side, View, Workspace, glass};
+use crate::agent::{self, Event, Request, Run, Status};
 use crate::art;
 use crate::command::Command;
 use crate::input::Input;
@@ -59,6 +59,7 @@ impl Chat {
         let chat = Self {
             transcript,
             status,
+            input: Input::lines(),
             ..Self::default()
         };
         chat.scroll.scroll_to_bottom();
@@ -253,7 +254,7 @@ impl Workspace {
         self.side = Side::Chat;
         self.pane = Pane::Chat;
         self.side_width = self.side_width.max(380.);
-        self.check_providers(cx);
+        self.check_provider(self.settings.provider, cx);
     }
 
     pub(super) fn leave_chat(&mut self) {
@@ -264,33 +265,22 @@ impl Workspace {
         };
     }
 
-    /// Finds out once which tools are there and signed in.
-    pub(super) fn check_providers(&mut self, cx: &mut Context<Self>) {
-        let who = self.settings.provider;
-        if self.chat.status[who] == Some(Status::Ready) || cfg!(test) {
-            return;
-        }
-        self.background(
-            cx,
-            move |_| Provider::ALL[who].status(),
-            move |this, status, _| this.chat.status[who] = Some(status),
-        );
-    }
-
     pub(super) fn chat_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         match event.keystroke.key.as_str() {
             "enter" if event.keystroke.modifiers.shift => self.chat.input.insert("\n"),
-            "enter" => {
-                let text = self.chat.input.text().trim().to_string();
-                if !text.is_empty() && !self.chat.is_busy() {
-                    self.chat.input.clear();
-                    self.ask(text, cx);
-                }
-            }
+            "enter" => self.send(cx),
             "escape" => self.leave_chat(),
             _ => return self.chat.input.key(event, cx),
         }
         true
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let text = self.chat.input.text().trim().to_string();
+        if !text.is_empty() && !self.chat.is_busy() {
+            self.chat.input.clear();
+            self.ask(text, cx);
+        }
     }
 
     /// Hands a question to the chosen agent, with what the user is looking at.
@@ -338,6 +328,7 @@ impl Workspace {
         let request = Request {
             provider: self.settings.provider(),
             model: self.settings.model().to_string(),
+            effort: self.settings.effort().to_string(),
             prompt,
             session,
             server: agent::server(&info.path, &program.db_path),
@@ -434,79 +425,38 @@ impl Workspace {
         self.keep_chat(cx);
     }
 
-    fn next_provider(&mut self, cx: &mut Context<Self>) {
-        self.settings.provider = (self.settings.provider + 1) % Provider::ALL.len();
-        self.save_settings();
-        self.check_providers(cx);
-    }
-
     pub(super) fn render_chat(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = &self.project else {
             return div().into_any_element();
         };
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .flex_none()
-                .px_1p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(theme::text_secondary())
-                .hover(|s| s.bg(theme::bg_hover()).text_color(theme::text_primary()))
-                .child(label)
-        };
+        let quiet =
+            |id: &'static str, label: &'static str| glass::choice(id, false).px_2().child(label);
         let provider = self.settings.provider();
         let messages = &self.chat.transcript.messages;
         let header = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
-            .h(px(40.))
-            .pl_3()
+            .gap_0p5()
+            .h(px(42.))
+            .pl_4()
             .pr_2()
             .child(
                 div()
-                    .id("provider")
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme::text_secondary()))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(provider.name())
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(theme::text_muted())
-                            .child("⇅"),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.next_provider(cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .pl_1()
-                    .text_size(px(11.5))
-                    .text_color(theme::text_muted())
-                    .child(self.settings.model().to_string()),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Ask AI"),
             )
             .when(!messages.is_empty(), |el| {
                 el.child(
-                    button("new-chat", "New").on_click(cx.listener(|this, _, _, cx| {
+                    quiet("new-chat", "New").on_click(cx.listener(|this, _, _, cx| {
                         this.new_chat(cx);
                         cx.notify();
                     })),
                 )
             })
             .child(
-                button("close-chat", "×").on_click(cx.listener(|this, _, _, cx| {
+                quiet("close-chat", "×").on_click(cx.listener(|this, _, _, cx| {
                     this.side = Side::Details;
                     this.leave_chat();
                     cx.notify();
@@ -539,15 +489,11 @@ impl Workspace {
                         )),
                 )
                 .children(QUESTIONS.iter().enumerate().map(|(n, &(title, question))| {
-                    div()
-                        .id(("question", n))
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded_md()
-                        .bg(theme::bg_elevated())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::bg_active_pill()))
-                        .child(title)
+                    glass::button(("question", n), title)
+                        .h(px(32.))
+                        .justify_start()
+                        .px_4()
+                        .text_size(px(12.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ask(question.into(), cx);
                         }))
@@ -598,74 +544,151 @@ impl Workspace {
                         .gap_1()
                         .mx_2()
                         .mb_2()
-                        .h(px(32.))
-                        .pl_2p5()
+                        .h(px(34.))
+                        .pl_4()
                         .pr_1()
-                        .rounded_md()
+                        .rounded_full()
                         .bg(theme::bg_elevated())
                         .text_size(px(12.))
                         .child(div().flex_1().child(format!(
                             "{proposals} suggestion{} to review",
                             if proposals == 1 { "" } else { "s" }
                         )))
-                        .child(button("review", "Review").on_click(
+                        .child(quiet("review", "Review").on_click(
                             cx.listener(|this, _, _, cx| this.run(Command::Proposals, cx)),
                         ))
                         .child(
-                            button("accept-suggestions", "Accept all")
+                            quiet("accept-suggestions", "Accept all")
                                 .on_click(cx.listener(|this, _, _, cx| this.accept_all(cx))),
                         ),
                 )
             })
             .child(
                 div()
-                    .id("chat-input")
+                    .relative()
                     .flex_none()
                     .mx_2()
                     .mb_2()
-                    .p_2p5()
-                    .rounded_lg()
-                    .bg(theme::bg_field())
-                    .border_1()
-                    .border_color(if focused {
-                        theme::border_accent()
-                    } else {
-                        theme::border_subtle()
-                    })
-                    .cursor_text()
-                    .child(
+                    .child(self.render_question(focused, cx))
+                    .children(self.render_picker(self.side_width - 24., cx).map(|picker| {
                         div()
-                            .min_h(px(38.))
-                            .max_h(px(180.))
-                            .overflow_hidden()
-                            .child(
-                                self.chat
-                                    .input
-                                    .render_lines(format!("Ask {}", provider.name()), focused),
-                            ),
-                    )
-                    .child(
-                        div().flex().justify_end().h(px(22.)).items_center().child(
-                            match self.chat.is_busy() {
-                                true => button("stop-agent", "Stop")
-                                    .bg(theme::bg_elevated())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.stop_agent(cx);
-                                        cx.notify();
-                                    }))
-                                    .into_any_element(),
-                                false if focused => key_cap("↵").into_any_element(),
-                                false => key_cap(Command::Ask.keys()).into_any_element(),
-                            },
-                        ),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pane = Pane::Chat;
-                        cx.notify();
+                            .absolute()
+                            .left_0()
+                            .bottom(gpui::relative(1.))
+                            .pb_1p5()
+                            .child(picker)
                     })),
             )
             .into_any_element()
+    }
+
+    /// The box with the question, who will answer it, and the button that sends it.
+    fn render_question(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        const ROUND: f32 = 27.;
+        let provider = self.settings.provider();
+        let round = |mark: AnyElement| {
+            div()
+                .size(px(ROUND))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark)
+        };
+        let send = match self.chat.is_busy() {
+            true => {
+                let square = div().size(px(9.)).rounded(px(2.)).bg(gpui::rgb(0xF4F1F8));
+                let turn = art::turn();
+                glass::metal("stop-agent", turn, round(square.into_any_element())).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.stop_agent(cx);
+                        cx.notify();
+                    }),
+                )
+            }
+            false => {
+                let arrow = div().text_size(px(15.)).child("↑").into_any_element();
+                glass::metal("send", 0., round(arrow))
+                    .when(self.chat.input.is_empty(), |el| el.opacity(0.55))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.pane = Pane::Chat;
+                        this.send(cx);
+                        cx.notify();
+                    }))
+            }
+        };
+        let is_open = self.picker.is_some();
+        let model = glass::choice("pick-model", is_open)
+            .min_w_0()
+            .flex_shrink()
+            .border_color(theme::glass_edge())
+            .child(div().flex_none().child(provider.name()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme::text_muted())
+                    .child(self.model_label()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(9.))
+                    .text_color(theme::text_muted())
+                    .child(if is_open { "▾" } else { "▴" }),
+            )
+            // Pressing the mouse anywhere closes the choice, so a click would open it again.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    match is_open {
+                        true => this.picker = None,
+                        false => this.pick_model(cx),
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_click(|_, _, cx| cx.stop_propagation());
+        div()
+            .id("chat-input")
+            .p_2()
+            .rounded(px(18.))
+            .bg(theme::bg_field())
+            .border_1()
+            .border_color(match focused {
+                true => theme::border_accent(),
+                false => theme::border_subtle(),
+            })
+            .cursor_text()
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .min_h(px(44.))
+                    .max_h(px(180.))
+                    .mb_1p5()
+                    .overflow_hidden()
+                    .child(
+                        self.chat
+                            .input
+                            .render_lines("Ask about this program", focused && !is_open),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(model)
+                    .child(div().flex_1())
+                    .when(!focused, |el| el.child(key_cap(Command::Ask.keys())))
+                    .child(send),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pane = Pane::Chat;
+                cx.notify();
+            }))
     }
 
     fn render_message(

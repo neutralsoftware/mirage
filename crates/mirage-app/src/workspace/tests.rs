@@ -545,3 +545,35 @@ fn many_things_are_looked_for_at_once(cx: &mut TestAppContext) {
     window.simulate_keystrokes("alt-t escape");
     view.read_with(window, |this, _| assert!(this.find.count(1) > 1));
 }
+
+#[gpui::test]
+fn models_are_chosen_next_to_the_question(cx: &mut TestAppContext) {
+    let (view, _, mut window) = open(cx, "models");
+    let window = &mut window;
+    window.simulate_keystrokes("secondary-shift-m");
+    view.read_with(window, |this, _| {
+        assert_eq!((this.side, this.pane), (Side::Chat, Pane::Chat));
+        assert!(this.picker.is_some());
+        assert_eq!(this.settings.provider, 0);
+    });
+    // The next tool but one, and one of its models that thinks a little.
+    window.simulate_keystrokes("tab tab down right");
+    window.simulate_input("opus");
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |this, _| {
+        assert!(this.picker.is_none());
+        assert_eq!(this.settings.provider().name(), "Claude");
+        assert_eq!(this.settings.model(), "opus");
+        assert_eq!(this.settings.effort(), "low");
+        assert_eq!(this.model_label(), "Claude Opus · Low");
+        assert!(this.chat.input.is_empty());
+    });
+    // Leaving changes nothing, and any name can be typed.
+    window.simulate_keystrokes("secondary-shift-m up escape secondary-shift-m");
+    window.simulate_input("my-model");
+    view.read_with(window, |this, _| assert_eq!(this.settings.model(), "opus"));
+    window.simulate_keystrokes("enter");
+    view.read_with(window, |this, _| {
+        assert_eq!(this.settings.model(), "my-model");
+    });
+}

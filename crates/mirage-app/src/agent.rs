@@ -27,6 +27,29 @@ pub enum Status {
     Missing,
 }
 
+/// A model of a provider.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    /// What the tool calls it. Empty leaves the choice to the tool.
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    /// How long it can be told to think.
+    pub efforts: Vec<String>,
+}
+
+/// The efforts all tools know. Some have more, which start other agents.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn model(id: &str, name: &str, about: &str) -> Model {
+    Model {
+        id: id.into(),
+        name: name.into(),
+        about: about.into(),
+        efforts: EFFORTS.map(String::from).to_vec(),
+    }
+}
+
 impl Provider {
     pub const ALL: [Provider; 3] = [Self::Codex, Self::Antigravity, Self::Claude];
 
@@ -55,11 +78,39 @@ impl Provider {
         }
     }
 
-    /// Asks the tool whether someone is signed in. Takes up to a few seconds.
-    pub fn status(self) -> Status {
+    /// The models that can be named without asking the tool.
+    pub fn known_models(self) -> Vec<Model> {
+        let mut models = vec![model(
+            "",
+            "Default",
+            &format!("What {} would use itself", self.name()),
+        )];
+        match self {
+            // Tests do not depend on what is installed here.
+            Self::Codex if !cfg!(test) => {
+                let folder = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+                let folder = folder.unwrap_or_else(|| crate::paths::home().join(".codex"));
+                let list = std::fs::read(folder.join("models_cache.json")).ok();
+                let list = list.and_then(|list| serde_json::from_slice(&list).ok());
+                models.extend(list.iter().flat_map(codex_models));
+            }
+            Self::Claude => models.extend([
+                model("fable", "Claude Fable", "The latest Fable"),
+                model("opus", "Claude Opus", "The latest Opus"),
+                model("sonnet", "Claude Sonnet", "The latest Sonnet"),
+                model("haiku", "Claude Haiku", "The latest Haiku"),
+            ]),
+            _ => {}
+        }
+        models
+    }
+
+    /// Asks the tool whether someone is signed in, and for its models if it can tell. Takes up to
+    /// a few seconds.
+    pub fn status(self) -> (Status, Vec<Model>) {
         let (program, paths) = find(self.program());
         let Some(program) = program else {
-            return Status::Missing;
+            return (Status::Missing, Vec::new());
         };
         let args: &[&str] = match self {
             Self::Codex => &["login", "status"],
@@ -69,25 +120,71 @@ impl Provider {
         };
         let mut command = quiet(program, &paths);
         command.args(args).stdin(Stdio::null());
-        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
         let Ok(mut child) = command.spawn() else {
-            return Status::Missing;
+            return (Status::Missing, Vec::new());
         };
+        let output = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = output.map(|output| output.take(1 << 16).read_to_string(&mut text));
+            text
+        });
         let start = Instant::now();
         loop {
             match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Status::Ready,
+                Ok(Some(status)) if status.success() => {
+                    let mut models = Vec::new();
+                    if self == Self::Antigravity {
+                        models = self.known_models();
+                        models.extend(listed_models(&reader.join().unwrap_or_default()));
+                    }
+                    return (Status::Ready, models);
+                }
                 Ok(None) if start.elapsed() < Duration::from_secs(12) => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Status::SignedOut;
+                    return (Status::SignedOut, Vec::new());
                 }
             }
         }
     }
+}
+
+/// The list Codex keeps of the models of the account it is signed in to.
+fn codex_models(list: &Value) -> Vec<Model> {
+    let models = list["models"].as_array().into_iter().flatten();
+    let shown = models.filter(|m| m["visibility"] == "list");
+    let mut found: Vec<(u64, Model)> = shown
+        .filter_map(|m| {
+            let id = m["slug"].as_str()?;
+            let name = m["display_name"].as_str().unwrap_or(id);
+            let mut model = model(id, name, m["description"].as_str().unwrap_or_default());
+            if let Some(levels) = m["supported_reasoning_levels"].as_array() {
+                let has = |effort: &String| levels.iter().any(|l| l["effort"] == **effort);
+                model.efforts.retain(has);
+            }
+            Some((m["priority"].as_u64().unwrap_or(u64::MAX), model))
+        })
+        .collect();
+    found.sort_by_key(|(priority, _)| *priority);
+    found.into_iter().map(|(_, model)| model).collect()
+}
+
+/// Models from a list with one on each line, which may say more after the name.
+fn listed_models(text: &str) -> Vec<Model> {
+    let lines = text
+        .lines()
+        .map(|line| line.trim_start_matches(['*', '-', '•', ' ']));
+    let named = lines.filter_map(|line| {
+        let (id, about) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let is_name = id.contains('-') && !id.ends_with(':') && !id.contains(['/', '<']);
+        is_name.then(|| model(id, id, about.trim()))
+    });
+    named.collect()
 }
 
 /// Looks where installers put these tools, because apps started from a desktop have a short `PATH`.
@@ -138,6 +235,8 @@ fn quiet(program: PathBuf, paths: &OsString) -> Command {
 pub struct Request {
     pub provider: Provider,
     pub model: String,
+    /// Empty leaves it to the tool.
+    pub effort: String,
     pub prompt: String,
     /// Continues this conversation of the same provider.
     pub session: Option<String>,
@@ -253,6 +352,10 @@ impl Request {
                 for (key, value) in settings {
                     command.args(["-c", &format!("{key}={value}")]);
                 }
+                if !self.effort.is_empty() {
+                    let effort = format!("model_reasoning_effort={}", json!(self.effort));
+                    command.args(["-c", &effort]);
+                }
                 if !self.model.is_empty() {
                     command.args(["--model", &self.model]);
                 }
@@ -269,6 +372,9 @@ impl Request {
                 command.arg("--mcp-config").arg(config);
                 command.args(["--tools", "", "--allowedTools", "mcp__mirage__*"]);
                 command.args(["--setting-sources", ""]);
+                if !self.effort.is_empty() {
+                    command.args(["--effort", &self.effort]);
+                }
                 if !self.model.is_empty() {
                     command.args(["--model", &self.model]);
                 }
@@ -287,6 +393,9 @@ impl Request {
                 }});
                 command.args(["--output-format", "stream-json", "--sandbox"]);
                 command.args(["--settings", &permissions.to_string()]);
+                if !self.effort.is_empty() {
+                    command.args(["--effort", &self.effort]);
+                }
                 if !self.model.is_empty() {
                     command.args(["--model", &self.model]);
                 }
@@ -639,12 +748,37 @@ mod tests {
 
     /// Asks the real tools, with whatever accounts are signed in on this computer.
     #[test]
+    fn models_are_read_from_the_lists_of_the_tools() {
+        let list = json!({ "models": [
+            { "slug": "small-1", "display_name": "Small", "visibility": "list", "priority": 2,
+              "supported_reasoning_levels": [{ "effort": "low" }, { "effort": "ultra" }] },
+            { "slug": "review", "visibility": "hide", "priority": 0 },
+            { "slug": "big-1", "description": "The big one", "visibility": "list", "priority": 1 },
+        ]});
+        let models = codex_models(&list);
+        let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["big-1", "Small"]);
+        assert_eq!(models[1].efforts, ["low"]);
+        assert_eq!(models[0].efforts.len(), EFFORTS.len());
+        assert!(codex_models(&Value::Null).is_empty());
+
+        let models = listed_models("Available models:\n* fast-1  For small things\n  deep-2\n\n");
+        assert_eq!(models.len(), 2);
+        assert_eq!(
+            (models[0].id.as_str(), models[0].about.as_str()),
+            ("fast-1", "For small things")
+        );
+        assert_eq!(models[1].id, "deep-2");
+    }
+
+    #[test]
     #[ignore]
     fn real_tools_answer() {
         for provider in Provider::ALL {
             let request = Request {
                 provider,
                 model: String::new(),
+                effort: String::new(),
                 prompt: "Reply with just the word MIRAGE.".into(),
                 session: None,
                 server: vec!["mcp".into()],
