@@ -230,8 +230,6 @@ pub struct Workspace {
     band: band::Band,
     exporting: Option<(usize, usize)>,
     settling: Settling,
-    /// How the window was last told to look.
-    shown_glass: Option<bool>,
 }
 
 /// A small program with debug information, built from `shop.c`.
@@ -296,7 +294,6 @@ impl Workspace {
             band: band::Band::default(),
             exporting: None,
             settling: Settling::default(),
-            shown_glass: None,
         };
         crate::command::set_vim(this.settings.vim);
         #[cfg(debug_assertions)]
@@ -1807,14 +1804,6 @@ impl Open {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::apply(self.settings.appearance, window.appearance());
-        theme::set_glass(self.settings.glass);
-        if self.shown_glass != Some(self.settings.glass) {
-            self.shown_glass = Some(self.settings.glass);
-            window.set_background_appearance(match self.settings.glass {
-                true => gpui::WindowBackgroundAppearance::Blurred,
-                false => gpui::WindowBackgroundAppearance::Opaque,
-            });
-        }
         let has_project = self.project.is_some();
         div()
             .id("workspace")
@@ -1822,7 +1811,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::ground())
+            .bg(theme::bg_app())
             .text_color(theme::text_primary())
             .font_family(theme::FONT_UI)
             .text_size(gpui::px(13.))

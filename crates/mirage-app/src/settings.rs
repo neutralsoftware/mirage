@@ -19,8 +19,6 @@ pub struct Settings {
     /// Font size of code, in pixels.
     pub code_size: f32,
     pub show_bytes: bool,
-    /// The desktop shines through the window.
-    pub glass: bool,
 }
 
 impl Default for Settings {
@@ -33,7 +31,6 @@ impl Default for Settings {
             appearance: Default::default(),
             code_size: 12.,
             show_bytes: false,
-            glass: cfg!(target_os = "macos"),
         }
     }
 }

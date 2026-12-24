@@ -161,4 +161,4 @@ mirage-mcp --binary path/to/program
 
 ## Make it yours
 
-Cmd , opens the settings: light or dark, whether the desktop shines through the window, code size, instruction bytes and Vim keys. Press ? to see every shortcut.
+Cmd , opens the settings: light or dark, code size, instruction bytes and Vim keys. Press ? to see every shortcut.

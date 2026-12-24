@@ -22,13 +22,13 @@ fn shadow(strength: f32) -> Vec<BoxShadow> {
     let alpha = if theme::is_light() { 0.13 } else { 0.5 } * strength;
     vec![
         BoxShadow {
-            color: gpui::hsla(0.72, 0.12, 0.06, alpha),
+            color: gpui::hsla(0., 0., 0.05, alpha),
             offset: point(px(0.), px(1.)),
             blur_radius: px(3.),
             spread_radius: px(0.),
         },
         BoxShadow {
-            color: gpui::hsla(0.72, 0.12, 0.06, alpha * 0.8),
+            color: gpui::hsla(0., 0., 0.05, alpha * 0.8),
             offset: point(px(0.), px(10. * strength)),
             blur_radius: px(28. * strength),
             spread_radius: px(-4.),
@@ -83,7 +83,7 @@ pub fn pane(content: impl IntoElement) -> Div {
                 .flex()
                 .overflow_hidden()
                 .rounded(px(11.))
-                .bg(theme::pane())
+                .bg(theme::bg_panel())
                 .border_1()
                 .border_color(theme::border_subtle())
                 .child(content),
@@ -200,12 +200,12 @@ pub fn metal(id: impl Into<ElementId>, turn: f32, content: impl IntoElement) -> 
             ))
     };
     let (dark, bright) = match is_light {
-        true => (gpui::rgb(0x6F6A78), gpui::rgb(0xB9B4C2)),
-        false => (gpui::rgb(0x2C2932), gpui::rgb(0x6D6878)),
+        true => (gpui::rgb(0x6C6C6C), gpui::rgb(0xB8B8B8)),
+        false => (gpui::rgb(0x2B2B2B), gpui::rgb(0x6B6B6B)),
     };
     let fill = match is_light {
-        true => between(180., gpui::rgb(0x35323C), gpui::rgb(0x131216)),
-        false => between(180., gpui::rgb(0x2A2830), gpui::rgb(0x0A090C)),
+        true => between(180., gpui::rgb(0x353535), gpui::rgb(0x121212)),
+        false => between(180., gpui::rgb(0x292929), gpui::rgb(0x0A0A0A)),
     };
     div()
         .id(id)
@@ -217,10 +217,10 @@ pub fn metal(id: impl Into<ElementId>, turn: f32, content: impl IntoElement) -> 
         .bg(between(angle(200.), dark, bright))
         .shadow(shadow(0.5))
         .cursor_pointer()
-        // A cold light, a warm one from the side, and a soft one from below.
+        // A bright light, one from the side, and a soft one from below.
         .child(layer(angle(155.), glint(0xFFFFFF, 1.), 0.42))
-        .child(layer(angle(232.), glint(0xFFC79E, 0.85), 0.2))
-        .child(layer(angle(18.), glint(0xDCD2F2, 0.75), 0.3))
+        .child(layer(angle(232.), glint(0xFFFFFF, 0.7), 0.2))
+        .child(layer(angle(18.), glint(0xE2E2E2, 0.75), 0.3))
         .child(
             div()
                 .relative()
@@ -231,7 +231,7 @@ pub fn metal(id: impl Into<ElementId>, turn: f32, content: impl IntoElement) -> 
                 .gap_2()
                 .rounded_full()
                 .bg(fill)
-                .text_color(gpui::rgb(0xF4F1F8))
+                .text_color(gpui::rgb(0xF5F5F5))
                 .font_weight(FontWeight::MEDIUM)
                 .hover(|s| s.text_color(gpui::rgb(0xffffff)).opacity(0.9))
                 .child(content),

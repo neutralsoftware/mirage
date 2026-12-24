@@ -9,7 +9,6 @@ use gpui::{App, Rgba};
 use serde::{Deserialize, Serialize};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
-static GLASS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Appearance {
@@ -48,31 +47,6 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
-/// Whether the desktop shines through the window.
-pub fn set_glass(on: bool) {
-    GLASS.store(on, Ordering::Relaxed);
-}
-
-/// A color that lets some of what is behind the window through, if that is wanted.
-fn clear(color: Rgba, dark: f32, light: f32) -> Rgba {
-    let a = match (GLASS.load(Ordering::Relaxed), is_light()) {
-        (false, _) => 1.,
-        (true, true) => light,
-        (true, false) => dark,
-    };
-    Rgba { a, ..color }
-}
-
-/// The ground that everything floats on.
-pub fn ground() -> Rgba {
-    clear(bg_app(), 0.74, 0.7)
-}
-
-/// The inside of a pane. Code has to stay easy to read on any desktop.
-pub fn pane() -> Rgba {
-    clear(bg_panel(), 0.86, 0.88)
-}
-
 fn veil(dark: f32, light: f32) -> Rgba {
     Rgba {
         a: if is_light() { light } else { dark },
@@ -92,18 +66,15 @@ pub fn glass_edge() -> Rgba {
     match is_light() {
         true => Rgba {
             a: 0.12,
-            ..hex_rgb(0x2B2833)
+            ..hex_rgb(0x1E1E1E)
         },
         false => veil(0.12, 0.),
     }
 }
 
-/// The frame of what lies above everything else. It hides what is under it.
+/// The frame of what lies above everything else.
 pub fn sheet_frame() -> Rgba {
-    Rgba {
-        a: 0.94,
-        ..hex_rgb(if is_light() { 0xF3F0F6 } else { 0x222026 })
-    }
+    hex_rgb(if is_light() { 0xF2F2F2 } else { 0x212121 })
 }
 
 const fn hex_rgb(hex: u32) -> Rgba {
@@ -124,58 +95,58 @@ macro_rules! palette {
 }
 
 palette! {
-    bg_app:         0x0B0A0D, 0xEAE6EF;
-    bg_panel:       0x121114, 0xFBFAFC;
-    bg_field:       0x1B191F, 0xFFFFFF;
-    sheet_top:      0x1C1A20, 0xFFFFFF;
-    bg_elevated:    0x232128, 0xE5E1EA;
-    bg_hover:       0x2A2830, 0xE2DEE8;
-    bg_active_pill: 0x37343F, 0xD6D1DF;
+    bg_app:         0x0A0A0A, 0xE9E9E9;
+    bg_panel:       0x121212, 0xFCFCFC;
+    bg_field:       0x1A1A1A, 0xFFFFFF;
+    sheet_top:      0x1B1B1B, 0xFFFFFF;
+    bg_elevated:    0x232323, 0xE4E4E4;
+    bg_hover:       0x292929, 0xE1E1E1;
+    bg_active_pill: 0x363636, 0xD5D5D5;
 
-    border_subtle:  0x29272E, 0xDEDAE5;
-    border_accent:  0x4A4653, 0xB9B3C4;
+    border_subtle:  0x282828, 0xDCDCDC;
+    border_accent:  0x4A4A4A, 0xB5B5B5;
 
-    text_primary:   0xEDEAF2, 0x1B1A1E;
-    text_secondary: 0xB7B3C0, 0x514D59;
-    text_muted:     0x7F7B89, 0x827D8C;
+    text_primary:   0xEDEDED, 0x1A1A1A;
+    text_secondary: 0xB5B5B5, 0x4E4E4E;
+    text_muted:     0x7E7E7E, 0x767676;
 
     /// Marks the one place where the user is. The only color outside of code.
-    here:           0xF07A45, 0xC64A18;
-    tick:           0x35323B, 0xD2CCDA;
-    selection:      0x4A4457, 0xCDC5DA;
-    row_selected:   0x25222B, 0xE9E4EF;
-    row_related:    0x1E1C22, 0xF1EDF5;
-    row_current:    0x3A3223, 0xF5E8C8;
-    breakpoint:     0xE0705A, 0xC2422A;
-    token_match:    0x3B3646, 0xDCD4E6;
+    here:           0x3DDC97, 0x0A8F5B;
+    tick:           0x353535, 0xCFCFCF;
+    selection:      0x2C4A3D, 0xBFE3D2;
+    row_selected:   0x242424, 0xE9E9E9;
+    row_related:    0x1D1D1D, 0xF2F2F2;
+    row_current:    0x3A3220, 0xF7EAC4;
+    breakpoint:     0xE5575F, 0xC92A3A;
+    token_match:    0x3A3A3A, 0xDADADA;
 
-    addr_color:     0x8C8796, 0x7A7584;
-    bytes_color:    0x625E6B, 0xA39EAD;
-    mnem_ctrl:      0xE79A86, 0xA8432B;
-    mnem_stack:     0xB9A3DA, 0x6B4BA0;
-    mnem_default:   0xDFDBE7, 0x2C2A31;
-    operand_color:  0xC9C5D2, 0x3C3943;
+    addr_color:     0x8A8A8A, 0x727272;
+    bytes_color:    0x616161, 0x9C9C9C;
+    mnem_ctrl:      0xEE959B, 0xB02E48;
+    mnem_stack:     0x9E9E9E, 0x6E6E6E;
+    mnem_default:   0xDEDEDE, 0x2A2A2A;
+    operand_color:  0xC6C6C6, 0x3B3B3B;
 
-    c_keyword:      0xC4A9E6, 0x7347AE;
-    c_type:         0xDCBE8A, 0x8A5A0B;
-    c_number:       0xE5A07D, 0xA84C1D;
-    c_string:       0xA8C898, 0x3F7332;
-    c_function:     0xF4F1F8, 0x1B1A1E;
-    c_param:        0xDDB3C4, 0x93385E;
-    c_global:       0x9CC9BC, 0x23705F;
-    c_comment:      0x75717F, 0x8E8998;
+    c_keyword:      0xEE959B, 0xB02E48;
+    c_type:         0xE3C878, 0x7D5D00;
+    c_number:       0x8ADBB8, 0x0B7556;
+    c_string:       0xBFD08A, 0x566E12;
+    c_function:     0xF5F5F5, 0x1A1A1A;
+    c_param:        0xDCC2A4, 0x7E5427;
+    c_global:       0x8CCFC4, 0x17706A;
+    c_comment:      0x767676, 0x858585;
 
-    edge_taken:     0x93BE86, 0x3F7332;
-    edge_not_taken: 0xD98873, 0xA8432B;
+    edge_taken:     0x6FCF97, 0x23814E;
+    edge_not_taken: 0xE5848A, 0xB23A48;
 
-    diff_del_fg:    0xE79A86, 0x9A3A26;
-    warn_fg:        0xDCBE8A, 0x7D540F;
+    diff_del_fg:    0xEE959B, 0xA32A40;
+    warn_fg:        0xE3C878, 0x7D5D00;
 }
 
 pub fn palette_backdrop() -> Rgba {
     Rgba {
         a: if is_light() { 0.22 } else { 0.5 },
-        ..hex_rgb(if is_light() { 0x2B2833 } else { 0x08080A })
+        ..hex_rgb(if is_light() { 0x1E1E1E } else { 0x050505 })
     }
 }
 

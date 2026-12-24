@@ -596,7 +596,7 @@ impl Workspace {
         };
         let send = match self.chat.is_busy() {
             true => {
-                let square = div().size(px(9.)).rounded(px(2.)).bg(gpui::rgb(0xF4F1F8));
+                let square = div().size(px(9.)).rounded(px(2.)).bg(gpui::rgb(0xF5F5F5));
                 let turn = art::turn();
                 glass::metal("stop-agent", turn, round(square.into_any_element())).on_click(
                     cx.listener(|this, _, _, cx| {

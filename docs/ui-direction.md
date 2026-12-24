@@ -1,10 +1,10 @@
 # How Mirage looks
 
-Mirage is dark glass over your desktop. The glass is quiet, so that the code stands out.
+Mirage looks like polished dark glass. It is quiet, so that the code stands out.
 
 - **Everything floats.** The title bar, the views and the tools are pills. Panes are sheets of glass with a double edge: a frame that catches the light, and the content set into it. `glass.rs` draws all of them, so that they stay the same everywhere.
-- **Clear, but readable.** The desktop shines through between the panes and only faintly behind the code. **Settings → Clear window** turns that off.
-- **One color for one thing.** Surfaces, text and buttons are shades of one gray. Ember orange marks the place where you are, and nothing else. Other colors only appear where they carry meaning: syntax, taken and untaken jumps, warnings. Every color is in `theme.rs`, in a light and a dark variant.
+- **Solid.** Nothing behind the window shines through. The depth comes from light on edges and from shadows.
+- **One color for one thing.** Surfaces, text and buttons are neutral grays without a tint. Green marks the place where you are. Other colors only appear where they carry meaning: syntax, taken and untaken jumps, warnings. Every color is in `theme.rs`, in a light and a dark variant.
 - **One metal button.** The most important button of a screen has a rim of polished metal. There is never a second one that competes with it.
 - **Rulers.** Lists have the marks of a ruler at their side. The mark of the chosen row reaches furthest, and those around it lean towards it.
 - **Text is the drawing material.** The mark, the graphs and the call tree are made of characters in Geist Mono. A graph on screen is the same graph that **Copy as text** copies.

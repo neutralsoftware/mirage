@@ -27,9 +27,9 @@ impl Kind {
         match self {
             Kind::Loose => theme::border_accent(),
             Kind::Function => theme::text_secondary(),
-            Kind::Library => theme::mnem_stack(),
+            Kind::Library => theme::c_param(),
             Kind::Import => theme::c_type(),
-            Kind::Data => theme::c_global(),
+            Kind::Data => theme::text_muted(),
             Kind::Text => theme::c_string(),
         }
     }

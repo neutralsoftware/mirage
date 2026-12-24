@@ -35,8 +35,8 @@ func draw(_ size: Int, margin: CGFloat) -> Data {
     let tile = NSRect(x: 0, y: 0, width: side, height: side).insetBy(dx: side * margin, dy: side * margin)
     let shape = NSBezierPath(roundedRect: tile, xRadius: tile.width * 0.225, yRadius: tile.width * 0.225)
     NSGradient(
-        starting: NSColor(deviceRed: 0.965, green: 0.955, blue: 0.980, alpha: 1),
-        ending: NSColor(deviceRed: 0.855, green: 0.830, blue: 0.895, alpha: 1))!.draw(in: shape, angle: -90)
+        starting: NSColor(deviceRed: 0.965, green: 0.965, blue: 0.965, alpha: 1),
+        ending: NSColor(deviceRed: 0.850, green: 0.850, blue: 0.850, alpha: 1))!.draw(in: shape, angle: -90)
 
     let scale = tile.width * 0.74
     let origin = NSPoint(x: tile.midX - scale / 2, y: tile.midY + scale * 0.565)
@@ -50,7 +50,7 @@ func draw(_ size: Int, margin: CGFloat) -> Data {
         color.setFill()
         path.fill()
     }
-    let ink = NSColor(deviceRed: 0.075, green: 0.070, blue: 0.090, alpha: 1)
+    let ink = NSColor(deviceRed: 0.078, green: 0.078, blue: 0.078, alpha: 1)
     fill(ridge, ink)
     // Too fine to see in small icons.
     for (top, bottom, drift) in slices.prefix(size < 32 ? 2 : slices.count) {

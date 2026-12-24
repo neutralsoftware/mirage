@@ -68,7 +68,7 @@ pub enum Dialog {
     },
 }
 
-const SETTINGS: usize = 7;
+const SETTINGS: usize = 6;
 
 impl Workspace {
     pub(super) fn ask_for(&mut self, prompt: Prompt, text: String) {
@@ -156,11 +156,10 @@ impl Workspace {
                     .unwrap_or(0);
                 settings.appearance = all[turn(at, all.len())];
             }
-            1 => settings.glass ^= true,
-            2 => settings.code_size = (settings.code_size + by as f32).clamp(9., 24.),
-            3 => settings.show_bytes ^= true,
-            4 => settings.vim ^= true,
-            5 => settings.provider = turn(settings.provider, Provider::ALL.len()),
+            1 => settings.code_size = (settings.code_size + by as f32).clamp(9., 24.),
+            2 => settings.show_bytes ^= true,
+            3 => settings.vim ^= true,
+            4 => settings.provider = turn(settings.provider, Provider::ALL.len()),
             _ => return self.pick_model(cx),
         }
         self.save_settings();
@@ -613,11 +612,6 @@ impl Workspace {
                 "Appearance",
                 "Follows the system unless you choose",
                 s.appearance.label().into(),
-            ),
-            (
-                "Clear window",
-                "The desktop shines through behind the panes",
-                on(s.glass),
             ),
             (
                 "Code size",

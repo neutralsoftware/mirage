@@ -4,11 +4,11 @@
 @font-face { font-family: "Geist Pixel"; src: url(fonts/GeistPixel-Square.ttf); font-display: swap }
 :root {
   color-scheme: light dark;
-  --page: light-dark(#e9e6f0, #101013);
-  --panel: light-dark(#fbfafc, #17161a);
-  --ink: light-dark(#141317, #eae6f2);
-  --soft: light-dark(#5b5766, #a39eae);
-  --line: light-dark(#d3cedd, #2a2831);
+  --page: light-dark(#ececec, #0f0f0f);
+  --panel: light-dark(#fcfcfc, #171717);
+  --ink: light-dark(#141414, #ededed);
+  --soft: light-dark(#575757, #a3a3a3);
+  --line: light-dark(#d3d3d3, #2a2a2a);
 }
 * { box-sizing: border-box }
 body { margin: 0; background: var(--page); color: var(--ink); font: 17px/1.55 Geist, sans-serif }
