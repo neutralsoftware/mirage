@@ -3,6 +3,7 @@
 
 pub mod cparse;
 pub mod ctypes;
+pub mod cxx;
 pub mod db;
 pub mod engine;
 pub mod error;

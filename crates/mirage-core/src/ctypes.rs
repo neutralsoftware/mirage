@@ -42,6 +42,8 @@ impl DataModel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CType {
     Void,
+    /// What a function returns when its symbol names only the parameters. Not a type to declare.
+    Unstated,
     Bool,
     Char,
     WChar {
@@ -98,6 +100,7 @@ impl CType {
     fn base_name(&self) -> String {
         match self {
             Self::Void => "void".into(),
+            Self::Unstated => "auto".into(),
             Self::Bool => "bool".into(),
             Self::Char => "char".into(),
             Self::WChar { size: 2 } => "wchar_t".into(),
@@ -299,7 +302,7 @@ impl TypeLibrary {
         }
         let scalar = |size: u64| Some((size, size.clamp(1, 16)));
         match ty {
-            CType::Void | CType::Function(_) => None,
+            CType::Void | CType::Unstated | CType::Function(_) => None,
             CType::Bool | CType::Char => scalar(1),
             CType::WChar { size } | CType::Int { size, .. } => scalar(u64::from(*size)),
             CType::Float { size: 10 } if model.pointer == 4 => Some((12, 4)),

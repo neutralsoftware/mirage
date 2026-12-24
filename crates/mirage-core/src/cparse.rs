@@ -146,7 +146,13 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>> {
             {
                 at += if text[at..].starts_with("::") { 2 } else { 1 };
             }
-            out.push((Tok::Ident(text[start..at].to_string()), line));
+            // `std::vector<int>` is one name. So is `std::map<int, char>::node`.
+            let mut name = text[start..at].to_string();
+            if name.contains("::") && bytes.get(at) == Some(&b'<') {
+                at = end_of_template(bytes, at);
+                name = crate::cxx::shorten(&text[start..at]);
+            }
+            out.push((Tok::Ident(name), line));
             line_start = false;
         } else if let Some(p) = PUNCT
             .iter()
@@ -164,6 +170,22 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>> {
         }
     }
     Ok(out)
+}
+
+/// Goes past the arguments that start here and past the members after them.
+fn end_of_template(bytes: &[u8], mut at: usize) -> usize {
+    let mut depth = 0usize;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'<' => depth += 1,
+            b'>' => depth = depth.saturating_sub(1),
+            b';' | b'{' => break,
+            c if depth == 0 && !c.is_ascii_alphanumeric() && c != b'_' && c != b':' => break,
+            _ => {}
+        }
+        at += 1;
+    }
+    at
 }
 
 fn number(text: &str) -> i64 {
@@ -734,7 +756,11 @@ impl<'a> Parser<'a> {
     fn check_known(&self, ty: &CType) -> Result<()> {
         match ty {
             CType::Named(name) => {
-                if self.known.types.contains_key(name) || self.out.types.contains_key(name) {
+                let is_standard = name.starts_with("std::");
+                if is_standard
+                    || self.known.types.contains_key(name)
+                    || self.out.types.contains_key(name)
+                {
                     Ok(())
                 } else {
                     Err(ParseError {

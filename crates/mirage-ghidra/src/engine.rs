@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mirage_core::cparse::{parse_header, parse_signature, parse_type};
+use mirage_core::cxx::Runtime;
 use mirage_core::libs::{find_prototype, standard_library};
 use mirage_core::{
     Address, AnalysisEngine, BinaryInfo, CType, CallEdge, CallGraph, CoreError, CoreResult,
@@ -16,7 +17,7 @@ use crate::debug::{self, DebugInfo};
 use crate::image::Image;
 use crate::lift::Lifter;
 use crate::signature::{self, Signatures};
-use crate::{disasm, golang, prologue, scan, strings};
+use crate::{cplus, disasm, golang, prologue, scan, strings};
 
 /// Everything derived from the file. Immutable once loaded.
 struct Loaded {
@@ -34,6 +35,7 @@ struct Loaded {
     xrefs: Arc<XrefTable>,
     call_graph: CallGraph,
     library: TypeLibrary,
+    runtime: Runtime,
     debug: DebugInfo,
 }
 
@@ -121,7 +123,7 @@ impl Loaded {
         libraries: &[Signatures],
     ) -> CoreResult<Self> {
         use crate::image::Seed;
-        let library = standard_library(image.is_windows, image.data_model());
+        let mut library = standard_library(image.is_windows, image.data_model());
         for (&address, function) in &debug.functions {
             let seed = image.seeds.entry(address).or_insert(Seed {
                 name: None,
@@ -224,6 +226,7 @@ impl Loaded {
             functions.insert(
                 stub,
                 FunctionInfo {
+                    raw_symbol: imports[n].symbol.clone(),
                     library: imports[n].library.clone(),
                     size_hint: known.and_then(|f| f.size_hint),
                     ..FunctionInfo::new(stub, imports[n].name.clone(), FunctionOrigin::ImportStub)
@@ -257,6 +260,8 @@ impl Loaded {
                 signatures.insert(address, main_signature());
             }
         }
+        let runtime = cplus::runtime(image, &functions, &imports);
+        cplus::declare(&functions, &imports, image, &mut signatures, &mut library);
         for (address, function) in &mut functions {
             function.signature = signatures
                 .get(address)
@@ -326,6 +331,7 @@ impl Loaded {
             xrefs: Arc::new(xrefs),
             call_graph,
             library,
+            runtime,
             debug,
         })
     }
@@ -339,7 +345,7 @@ impl Loaded {
         let mut types = self.library.clone();
         types.extend(self.debug.types.clone());
         types.extend(user_types.clone());
-        backend.set_types(types);
+        backend.set_types(types, self.runtime);
         let lifter = match scan::has_decoder(self.info.arch) {
             true => None,
             false => backend.lifter(&self.image).map(|(lifter, _)| lifter),
@@ -525,6 +531,7 @@ impl Session {
             let import = &loaded.imports[n];
             let sig = find_prototype(&loaded.library, &import.name);
             let is_function = sig.is_some()
+                || loaded.signatures.contains_key(&to)
                 || loaded
                     .xrefs
                     .to(to)
@@ -544,7 +551,12 @@ impl Session {
             let stand_in = STAND_INS + n as u64 * 16;
             let facts = FunctionFacts {
                 name: name.clone(),
-                sig: self.signatures.get(&to).or(sig).cloned(),
+                sig: self
+                    .signatures
+                    .get(&to)
+                    .or(sig)
+                    .or_else(|| loaded.signatures.get(&to))
+                    .cloned(),
                 stdcall: is_stdcall(loaded, import.library.as_deref()),
                 locals: Vec::new(),
             };

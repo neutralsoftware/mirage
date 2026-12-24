@@ -4,6 +4,7 @@
 //! compiler recorded. `engine` combines them and tells `backend` before anything is decompiled.
 
 mod backend;
+mod cplus;
 mod debug;
 mod demangle;
 mod disasm;

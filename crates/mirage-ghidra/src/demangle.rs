@@ -1,5 +1,8 @@
 //! Readable names for compiler-mangled symbols.
 
+use mirage_core::DataModel;
+use mirage_core::cxx::{self, Declaration};
+
 /// Turns a linker symbol into the name a programmer would recognise.
 ///
 /// `strip_underscore` removes the prefix that Mach-O and 32-bit Windows add to every C symbol.
@@ -14,7 +17,7 @@ pub fn readable(symbol: &str, strip_underscore: bool) -> String {
     if base.starts_with('?') {
         let flags = msvc_demangler::DemangleFlags::NAME_ONLY;
         if let Ok(name) = msvc_demangler::demangle(base, flags) {
-            return name;
+            return cxx::shorten(&name);
         }
     }
     if base.starts_with("_Z") || base.starts_with("__Z") {
@@ -28,10 +31,34 @@ pub fn readable(symbol: &str, strip_underscore: bool) -> String {
         if let Ok(symbol) = cpp_demangle::Symbol::new(itanium)
             && let Ok(name) = symbol.demangle_with_options(&options)
         {
-            return name;
+            return cxx::shorten(&name);
         }
     }
     base.to_string()
+}
+
+/// What a C++ symbol says about the function it names.
+pub fn declaration(symbol: &str, model: DataModel) -> Option<Declaration> {
+    if rustc_demangle::try_demangle(symbol.strip_prefix('_').unwrap_or(symbol)).is_ok()
+        || rustc_demangle::try_demangle(symbol).is_ok()
+    {
+        return None;
+    }
+    let text = if symbol.starts_with('?') {
+        let flags = msvc_demangler::DemangleFlags::COMPLETE;
+        msvc_demangler::demangle(symbol, flags).ok()?
+    } else {
+        // Mach-O adds one more underscore.
+        let symbol = symbol
+            .strip_prefix('_')
+            .filter(|rest| rest.starts_with("_Z"))
+            .unwrap_or(symbol);
+        if !symbol.starts_with("_Z") {
+            return None;
+        }
+        cpp_demangle::Symbol::new(symbol).ok()?.demangle().ok()?
+    };
+    cxx::parse_declaration(&cxx::shorten(&text), model)
 }
 
 #[cfg(test)]

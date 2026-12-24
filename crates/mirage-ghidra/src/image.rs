@@ -284,6 +284,7 @@ impl Image {
         for symbol in linked.externs {
             image.imports.push(ImportInfo {
                 name: readable(&symbol.name, strip),
+                symbol: Some(symbol.name),
                 library: symbol.library,
                 slot: symbol.is_pointer.then_some(symbol.address),
                 thunk: (!symbol.is_pointer).then_some(symbol.address),
@@ -848,6 +849,7 @@ impl Image {
                         {
                             self.imports.push(ImportInfo {
                                 name: readable(name, false),
+                                symbol: Some(name.into()),
                                 library: None,
                                 slot: Some(slot),
                                 thunk: None,
@@ -931,6 +933,7 @@ impl Image {
                     }
                     self.imports.push(ImportInfo {
                         name: readable(&String::from_utf8_lossy(name), false),
+                        symbol: Some(String::from_utf8_lossy(name).into_owned()),
                         library: None,
                         slot: Some(slot),
                         thunk: Some(value).filter(|&value| value != 0),
@@ -1062,6 +1065,7 @@ impl Image {
         for (name, library, slot) in found {
             self.imports.push(ImportInfo {
                 name: readable(&name, false),
+                symbol: Some(name),
                 library,
                 slot: Some(slot),
                 thunk: None,
@@ -1166,7 +1170,7 @@ impl Image {
 
         // Stub and pointer sections name their entries through the indirect symbol table.
         let symbols = macho.macho_symbol_table();
-        let mut found: BTreeMap<String, ImportInfo> = BTreeMap::new();
+        let mut found: BTreeMap<String, ImportInfo> = BTreeMap::new(); // By symbol: overloads share a name.
         for section in macho.sections() {
             let raw = section.macho_section();
             let kind = raw.flags(endian).0 & 0xff;
@@ -1190,13 +1194,14 @@ impl Image {
                 let Ok(name) = symbols.symbol_name(endian, symbol) else {
                     continue;
                 };
-                let name = readable(&String::from_utf8_lossy(name), true);
+                let name = String::from_utf8_lossy(name).into_owned();
                 if !symbol.is_undefined() {
                     continue;
                 }
                 let ordinal = usize::from(symbol.library_ordinal(endian).0);
                 let import = found.entry(name.clone()).or_insert_with(|| ImportInfo {
-                    name,
+                    name: readable(&name, true),
+                    symbol: Some(name),
                     library: ordinal
                         .checked_sub(1)
                         .and_then(|n| libraries.get(n).cloned()),

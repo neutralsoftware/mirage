@@ -303,6 +303,9 @@ impl<'d, 'a> Unit<'d, 'a> {
             }
             parent = self.parents[parent];
         }
+        if name.starts_with("std::") || name.contains("<std::") {
+            name = mirage_core::cxx::shorten(&name);
+        }
         Some(name)
     }
 

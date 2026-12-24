@@ -118,7 +118,7 @@ fn pdb_gives_names_and_types() {
     );
     assert_contains(
         &code(&engine, "dispatch"),
-        &["COLOR_BLUE", "payload).number = event", "g_handler"],
+        &["COLOR_BLUE", "entity->payload.number = event", "g_handler"],
     );
     // A literal from read-only data.
     assert_contains(

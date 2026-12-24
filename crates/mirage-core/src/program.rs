@@ -218,6 +218,9 @@ pub struct StringInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportInfo {
     pub name: String,
+    /// The name as the linker knows it.
+    #[serde(default)]
+    pub symbol: Option<String>,
     pub library: Option<String>,
     /// Pointer slot filled in by the dynamic loader.
     pub slot: Option<Address>,

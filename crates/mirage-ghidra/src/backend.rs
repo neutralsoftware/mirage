@@ -20,6 +20,7 @@ use ghidra_decompiler::options::{self, OptionDatabase};
 use ghidra_decompiler::program::{Program, SymbolLoading};
 use ghidra_decompiler::types::{TypeFactory, TypeField, TypeId, TypeMetatype};
 use ghidra_decompiler::varnode::Varnode;
+use mirage_core::cxx::{self, Runtime};
 use mirage_core::{
     Address, ArchKind, CType, CodeLine, CodeToken, CoreError, CoreResult, DataModel, Decompilation,
     FuncSig, LocalVar, Param, TokenKind, TypeKind, TypeLibrary,
@@ -106,6 +107,7 @@ pub struct Backend {
     data_bias: u64,
     own_register: Option<&'static str>,
     types: TypeLibrary,
+    runtime: Runtime,
     lowered: HashMap<String, TypeId>,
     functions: HashMap<Address, SymbolId>,
     declared: HashMap<Address, FunctionFacts>,
@@ -223,6 +225,7 @@ impl Backend {
             own_register: own_address(image.info.arch),
             model: image.data_model(),
             types: TypeLibrary::default(),
+            runtime: Runtime::default(),
             lowered: HashMap::new(),
             functions: HashMap::new(),
             declared: HashMap::new(),
@@ -330,8 +333,24 @@ impl Backend {
     }
 
     /// Replaces the known types. Call before anything is declared.
-    pub fn set_types(&mut self, types: TypeLibrary) {
+    pub fn set_types(&mut self, types: TypeLibrary, runtime: Runtime) {
         self.types = types;
+        self.runtime = runtime;
+    }
+
+    /// Classes of the C++ standard library are described when something first mentions them.
+    fn describe(&mut self, name: &str) {
+        let Some(described) = cxx::layout(name, self.runtime, self.model) else {
+            return;
+        };
+        let size = |types: &TypeLibrary| match types.types.get(name).map(|def| &def.kind) {
+            Some(TypeKind::Struct { size, .. } | TypeKind::Union { size, .. }) => Some(*size),
+            _ => None,
+        };
+        // Debug information spells out every base class. The same object reads better this way.
+        if size(&self.types).is_none_or(|known| Some(known) == size(&described)) {
+            self.types.extend(described);
+        }
     }
 
     fn arch(&mut self) -> &mut Architecture {
@@ -480,9 +499,18 @@ impl Backend {
             None => None,
         };
         let noreturn = facts.sig.as_ref().is_some_and(|sig| sig.noreturn);
+        let is_unstated = facts
+            .sig
+            .as_ref()
+            .is_some_and(|sig| sig.ret == CType::Unstated);
         self.arch().with_function(symbol, |fd, glb| match pieces {
             Some(pieces) => {
                 lock_prototype(fd, glb, &pieces)?;
+                if is_unstated {
+                    let mut proto = std::mem::take(fd.get_func_proto_mut());
+                    proto.set_output_lock(false, glb);
+                    *fd.get_func_proto_mut() = proto;
+                }
                 fd.get_func_proto_mut().set_no_return(noreturn);
                 Ok(())
             }
@@ -695,7 +723,7 @@ impl Backend {
         let pointer = i32::from(self.model.pointer);
         let types = self.program.architecture().types_mut()?;
         match ty {
-            CType::Void => types.get_type_void(),
+            CType::Void | CType::Unstated => types.get_type_void(),
             CType::Bool => types.get_base(1, TypeMetatype::Bool),
             CType::Char => types.get_type_char(1),
             CType::WChar { size } => types.get_type_char(i32::from(*size)),
@@ -742,6 +770,7 @@ impl Backend {
         if let Some(&id) = self.lowered.get(name) {
             return Ok(id);
         }
+        self.describe(name);
         let kind = self
             .types
             .types
@@ -1529,6 +1558,19 @@ impl Reader<'_> {
 fn tidy(tokens: &mut Vec<CodeToken>) {
     let mut n = 0;
     while n < tokens.len() {
+        // `(text->heap).size` needs no brackets.
+        if tokens[n].text == "("
+            && let [value, arrow, field, close, dot, ..] = &tokens[n + 1..]
+            && matches!(value.kind, TokenKind::Variable | TokenKind::Param)
+            && arrow.text == "->"
+            && field.kind == TokenKind::Field
+            && close.text == ")"
+            && dot.text == "."
+        {
+            tokens.remove(n + 4);
+            tokens.remove(n);
+            continue;
+        }
         if tokens[n].text == "," && tokens.get(n + 1).is_some_and(|t| !t.text.starts_with(' ')) {
             tokens[n].text.push(' ');
         }
