@@ -1,6 +1,6 @@
 //! Rewrites what the decompiler prints into what people write.
 
-use mirage_core::{CodeToken, Decompilation, TokenKind};
+use mirage_core::{CodeLine, CodeToken, Decompilation, TokenKind};
 
 use crate::objc::Metadata;
 
@@ -107,6 +107,7 @@ pub fn apply(
     objc: &Metadata,
     is_class: &dyn Fn(&str) -> bool,
 ) {
+    count_unreachable(out);
     if dialect == Dialect::ObjectiveC {
         objective_c::apply(out, objc, is_class);
     }
@@ -117,9 +118,46 @@ pub fn apply(
     }
 }
 
+/// One comment for all blocks that are left out, instead of one for each.
+fn count_unreachable(out: &mut Decompilation) {
+    let mut count = 0;
+    out.lines.retain(|line| {
+        let is_one = line.text().contains("WARNING: Removing unreachable block");
+        count += usize::from(is_one);
+        !is_one
+    });
+    let text = match count {
+        0 => return,
+        1 => "// One block that is never reached is left out".to_string(),
+        n => format!("// {n} blocks that are never reached are left out"),
+    };
+    let line = CodeLine {
+        indent: 0,
+        tokens: vec![CodeToken::new(text, TokenKind::Comment)],
+    };
+    out.lines.insert(0, line);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreachable_blocks_are_counted() {
+        let text = "// WARNING: Removing unreachable block (ram,0x10)\n\
+                    // WARNING: Removing unreachable block (ram,0x20)\n\nint main(void)";
+        let mut out = Decompilation::from_text(0, text);
+        count_unreachable(&mut out);
+        let lines: Vec<String> = out.lines.iter().map(CodeLine::text).collect();
+        assert_eq!(
+            lines,
+            [
+                "// 2 blocks that are never reached are left out",
+                "",
+                "int main(void)"
+            ]
+        );
+    }
 
     fn tokens(text: &str) -> Vec<CodeToken> {
         let mut out = Vec::new();
